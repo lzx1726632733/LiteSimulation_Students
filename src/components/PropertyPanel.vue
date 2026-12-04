@@ -1,6 +1,6 @@
 <template>
     <div class="property-panel">
-        <div v-if="!processOnly" class="panel-header">
+        <div class="panel-header">
             <span class="panel-title">属性面板</span>
         </div>
         <div class="panel-content">
@@ -11,7 +11,7 @@
             </div>
 
             <!-- 侧边属性面板 -->
-            <div v-else-if="!processOnly" class="prop-list">
+            <div v-else class="prop-list">
                 <!-- 基本信息 -->
                 <div class="prop-section">
                     <div class="section-title">基本信息</div>
@@ -104,14 +104,19 @@
                         </div>
                         <div class="prop-row">
                             <span class="prop-key">行驶方向</span>
-                            <span class="prop-value">起点 → 终点</span>
-                            <button class="property-action-button" type="button"
-                                    @click="emit('update-component-properties', { id: selectedItem.id, reverseDirection: true })">
-                                反向
-                            </button>
+                            <div class="path-direction-control" role="radiogroup" aria-label="AGV 行驶方向"
+                                 :style="{'--direction-index': AGV_PATH_DIRECTIONS.indexOf(pathDirection)}">
+                                <label v-for="option in pathDirectionOptions" :key="option.value"
+                                       :title="option.title">
+                                    <input type="radio" :name="pathDirectionGroup" :value="option.value"
+                                           :checked="pathDirection === option.value"
+                                           @change="emit('update-component-properties', {id: selectedItem.id, travelDirection: option.value})">
+                                    <span>{{ option.label }}</span>
+                                </label>
+                            </div>
                         </div>
                     </template>
-                    <div v-if="selectedItem.type === 'connectionLine'" class="section-title" style="margin-top: 10px">连接线属性</div>
+                    <div v-if="selectedItem.type === 'connectionLine'" class="section-title" style="margin-top: 10px">传送带属性</div>
                     <div v-else class="section-title connection-table-title">路径参数</div>
                     <div class="prop-row dimension-row">
                         <span id="connection-affected-endpoint-label" class="prop-key">更改时影响</span>
@@ -124,6 +129,15 @@
                                 {{ option.label }}
                             </label>
                         </div>
+                    </div>
+                    <div v-if="selectedItem.type === 'connectionLine'" class="prop-row dimension-row">
+                        <label class="prop-key" for="conveyor-width">显示宽度</label>
+                        <input id="conveyor-width" class="property-input" type="number" min="0" step="any"
+                               :value="conveyorWidth" title="仅调整画布显示宽度，单位为米"
+                               @change="handleConnectionPropertyChange('conveyorWidth', $event)"
+                               @blur="handleConnectionPropertyChange('conveyorWidth', $event)"
+                               @keydown.enter.prevent="$event.target.blur()"/>
+                        <span class="property-unit">m</span>
                     </div>
                     <div v-if="selectedItem.type === 'connectionLine'" class="prop-row dimension-row">
                         <label class="prop-key" for="connection-workpiece-speed">工件速度</label>
@@ -200,22 +214,33 @@
                         />
                         <span class="property-unit">m</span>
                     </div>
-                    <div v-if="componentPorts.length" class="component-ports">
-                        <div class="section-title">上下料点</div>
-                        <div v-for="port in componentPorts" :key="`${selectedItem.id}-${port.key}`" class="prop-row port-row">
+                    <div v-for="group in portGroups" :key="`${selectedItem.id}-${group.key}`" class="component-ports">
+                        <div class="section-title port-section-title">
+                            {{ group.title }}
+                            <span class="port-legend" aria-hidden="true">
+                                <span :class="{round: group.key === 'conveyor'}" :style="{color: COMPONENT_PORT_COLORS.load}" title="上料点"></span>
+                                <span :class="{round: group.key === 'conveyor'}" :style="{color: COMPONENT_PORT_COLORS.unload}" title="下料点"></span>
+                            </span>
+                        </div>
+                        <label class="prop-row port-enable-row">
+                            <span class="prop-key">启用</span>
+                            <input type="checkbox" :checked="group.enabled" :aria-label="`启用${group.title}`"
+                                   @change="handlePortAvailabilityChange(group.key, $event.target.checked)"/>
+                        </label>
+                        <div v-for="port in group.ports" :key="port.key" class="prop-row port-row">
                             <span class="prop-key">{{ port.label }}</span>
                             <label v-for="axis in ['x', 'y']" :key="axis" class="port-coordinate">
                                 <span>{{ axis.toUpperCase() }}</span>
-                                <input class="property-input" type="number" step="any"
+                                <input class="property-input" type="number" step="any" :disabled="!group.enabled"
                                        :value="port.offset[axis]" :min="-portLimits[axis]" :max="portLimits[axis]"
-                                       :aria-label="`${port.label} ${axis.toUpperCase()} 坐标（米）`"
+                                       :aria-label="`${group.title} ${port.label} ${axis.toUpperCase()} 坐标（米）`"
                                        :title="`相对组件中心，范围 ${-portLimits[axis]} 至 ${portLimits[axis]} 米`"
                                        @blur="handlePortCoordinateChange(port.key, axis, $event)"
                                        @keydown.enter.prevent="$event.target.blur()"/>
                             </label>
                         </div>
-                        <p v-if="portError" class="port-error" role="status">{{ portError }}</p>
                     </div>
+                    <p v-if="portError" class="port-error" role="status">{{ portError }}</p>
 
                 </div>
                 <div v-if="wallSettings" :key="selectedItem.id" class="prop-section">
@@ -287,289 +312,24 @@
                         </button>
                     </div>
                 </div>
-                <!-- AGV配置 -->
-                <div v-if="selectedItem.type === 'AGVconfiguration'" class="input-settings" :key="selectedItem.id">
-                    <div class="section-title">AGV配置</div>
-                    <div class="prop-row input-property-row input-close-row">
-                        <label class="prop-key" for="agv-range">AGV续航</label>
-                        <input id="agv-range" class="property-input" type="text" inputmode="decimal"
-                               :value="agvRangeText" :disabled="!selectedItem.agvRangeEnabled"
-                               title="输入非负距离（米），∞ 表示无限续航。"
-                               @blur="handleAgvRangeChange" @keydown.enter.prevent="$event.target.blur()"/>
-                        <span class="property-unit">m</span>
-                        <label class="input-close-toggle">
-                            <input type="checkbox" :checked="selectedItem.agvRangeEnabled"
-                                   @change="emit('update-component-properties', {id: selectedItem.id, agvRangeEnabled: $event.target.checked})"/>
-                            启用
-                        </label>
-                    </div>
-                    <table class="shape-properties-table" aria-label="AGV配置清单">
-                        <thead>
-                            <tr><th scope="col">序号</th><th scope="col">AGV起始站点</th><th scope="col">AGV数量</th></tr>
-                        </thead>
-                        <tbody>
-                            <tr v-for="(row, index) in selectedItem.agvRows" :key="row.stationId">
-                                <th scope="row">{{ index + 1 }}</th>
-                                <td>{{ resolveLabel(row.stationId) }}</td>
-                                <td>{{ row.count }}</td>
-                            </tr>
-                        </tbody>
-                    </table>
-                    <div class="assembly-actions">
-                        <button type="button" @click="emit('open-dialog', {itemId: selectedItem.id, dialogType: 'agv-configuration'})">
-                            编辑表格
-                        </button>
-                    </div>
-                </div>
-            </div>
-            <div v-else class="prop-list">
-                <div class="prop-section">
-                    <!--  输入控件  -->
-                    <div v-if="selectedItem.type === 'systemInput'" class="input-settings" :key="selectedItem.id">
-                        <div class="section-title" >工件属性</div>
-                        <div class="prop-row input-property-row">
-                            <label class="prop-key" for="input-type">输入类型</label>
-                            <div class="input-type-control">
-                                <select id="input-type" class="property-input" :value="inputProperties.inputType"
-                                        @change="handleInputPropertyChange('inputType', $event)">
-                                    <option v-for="type in INPUT_ENTITY_TYPES" :key="type" :value="type">{{ type }}</option>
-                                </select>
-                            </div>
-                        </div>
-                        <div class="prop-row input-property-row input-rule-row">
-                            <label class="prop-key" for="input-rules">输入规则</label>
-                            <select id="input-rules" name="inputRules" class="property-input">
-                                <option value="default">默认方式</option>
-                                <option value="order-form">订单表</option>
-                                <option value="data-input">数据输入</option>
-                                <option value="custom-method">自定义方法</option>
-                            </select>
-                            <button class="btn" type="button" aria-label="编辑输入规则"
-                                    @click="emit('open-dialog', {itemId: selectedItem.id, dialogType: 'input-rule'})">
-                                <img src="/src/assets/icons/edit.svg" alt="编辑" class="btn-img">
-                            </button>
-                        </div>
-                        <div class="prop-row input-property-row">
-                            <label class="prop-key" for="generation-interval">工件产生间隔</label>
-                            <input id="generation-interval" class="property-input" type="text" placeholder="分:秒"
-                                   title="格式：dd:hh:mm:ss.ms"
-                                   :value="formatGenerationInterval(inputProperties.generationInterval)"
-                                   @change="handleGenerationIntervalChange" @blur="handleGenerationIntervalChange"
-                                   @keydown.enter.prevent="$event.target.blur()"/>
-                        </div>
-                        <div class="prop-row input-property-row">
-                            <label class="prop-key" for="first-generation-time">首次产生时间</label>
-                            <input id="first-generation-time" class="property-input" type="number" min="0" step="0.01"
-                                   :value="inputProperties.firstGenerationTime"
-                                   @change="handleInputPropertyChange('firstGenerationTime', $event)"
-                                   @blur="handleInputPropertyChange('firstGenerationTime', $event)"
-                                   @keydown.enter.prevent="$event.target.blur()"/>
-                            <span class="property-unit">秒</span>
-                        </div>
-                        <div class="prop-row input-property-row">
-                            <label class="prop-key" for="max-output-count">最大输出个数</label>
-                            <input id="max-output-count" class="property-input" type="number" min="0" step="1"
-                                   :value="inputProperties.maxOutputCount"
-                                   @change="handleInputPropertyChange('maxOutputCount', $event)"
-                                   @blur="handleInputPropertyChange('maxOutputCount', $event)"
-                                   @keydown.enter.prevent="$event.target.blur()"/>
-                            <span class="property-unit">个</span>
-                        </div>
-                        <div class="prop-row input-property-row input-close-row">
-                            <label class="prop-key" for="input-close-time">入口关闭时间</label>
-                            <input id="input-close-time" class="property-input" type="number" min="0" step="0.01"
-                                   :value="inputProperties.inputCloseTime" :disabled="!inputProperties.inputCloseEnabled"
-                                   @change="handleInputPropertyChange('inputCloseTime', $event)"
-                                   @blur="handleInputPropertyChange('inputCloseTime', $event)"
-                                   @keydown.enter.prevent="$event.target.blur()"/>
-                            <span class="property-unit">秒</span>
-                            <label class="input-close-toggle">
-                                <input type="checkbox" :checked="inputProperties.inputCloseEnabled"
-                                       @change="handleInputPropertyChange('inputCloseEnabled', $event)"/>
-                                启用
-                            </label>
-                        </div>
-                        <div class="prop-row input-property-row workpiece-display-row">
-                            <span id="workpiece-display-label" class="prop-key">工件展示方式</span>
-                            <div class="workpiece-display-options" role="radiogroup" aria-labelledby="workpiece-display-label">
-                                <label v-for="option in workpieceDisplayOptions" :key="option.value" class="square-radio-label">
-                                    <input type="radio" class="square-radio" :name="`workpiece-display-${selectedItem.id}`"
-                                           :value="option.value" :checked="inputProperties.workpieceDisplayMode === option.value"
-                                           @change="emit('update-component-properties', {id: selectedItem.id, workpieceDisplayMode: option.value})"/>
-                                    {{ option.label }}
-                                </label>
-                            </div>
-                        </div>
-                    </div>
-                    <!-- 设备 -->
-                    <div v-if="selectedItem.type === 'workstation'" class="input-settings" :key="selectedItem.id" >
-                        <div class="section-title" >设备属性</div>
-                        <div v-for="property in workstationTimeProperties" :key="property.field" class="prop-row input-property-row">
-                            <label class="prop-key" :for="`workstation-${property.field}`">{{ property.label }}</label>
-                            <input :id="`workstation-${property.field}`" class="property-input" type="text"
-                                   placeholder="dd:hh:mm:ss.ms" title="定值，格式：dd:hh:mm:ss.ms（可省略前面的时间段）"
-                                   :value="formatGenerationInterval(workstationProperties[property.field])"
-                                   @change="handleWorkstationTimeChange(property.field, $event)"
-                                   @blur="handleWorkstationTimeChange(property.field, $event)"
-                                   @keydown.enter.prevent="$event.target.blur()"/>
-                        </div>
-                    </div>
-                    <!-- 加工站 -->
-                    <div v-if="selectedItem.type === 'parallelWorkstation'" class="input-settings" :key="selectedItem.id">
-                        <div class="section-title">加工站属性</div>
-                        <div class="prop-row input-property-row">
-                            <label class="prop-key" for="parallel-equipment-count">设备数量</label>
-                            <input id="parallel-equipment-count" class="property-input" type="number" min="1" step="1"
-                                   :value="parallelWorkstationProperties.equipmentCount"
-                                   @change="handleEquipmentCountChange" @blur="handleEquipmentCountChange"
-                                   @keydown.enter.prevent="$event.target.blur()"/>
-                            <span class="property-unit">个</span>
-                        </div>
-                        <div v-for="property in workstationTimeProperties" :key="property.field" class="prop-row input-property-row">
-                            <label class="prop-key" :for="`parallel-${property.field}`">{{ property.label }}</label>
-                            <input :id="`parallel-${property.field}`" class="property-input" type="text"
-                                   placeholder="dd:hh:mm:ss.ms" title="定值，格式：dd:hh:mm:ss.ms（可省略前面的时间段）"
-                                   :value="formatGenerationInterval(parallelWorkstationProperties[property.field])"
-                                   @change="handleWorkstationTimeChange(property.field, $event)"
-                                   @blur="handleWorkstationTimeChange(property.field, $event)"
-                                   @keydown.enter.prevent="$event.target.blur()"/>
-                        </div>
-                    </div>
-                    <!-- 装配站 -->
-                    <div v-if="selectedItem.type === 'assemblyWorkstation'" class="input-settings" :key="selectedItem.id">
-                        <div class="section-title">装配站属性</div>
-                        <div class="prop-row input-property-row">
-                            <label class="prop-key" for="assembly-unit-count">单元数量</label>
-                            <input id="assembly-unit-count" class="property-input" type="number" min="1" step="1"
-                                   :value="assemblyUnitCount" title="同时可用于装配的单元数量"
-                                   @change="handleAssemblyUnitCountChange" @blur="handleAssemblyUnitCountChange"
-                                   @keydown.enter.prevent="$event.target.blur()"/>
-                            <span class="property-unit">个</span>
-                        </div>
-                        <div class="prop-row assembly-mode-row">
-                            <span id="assembly-mode-label" class="prop-key">装配模式</span>
-                            <div class="workpiece-display-options" role="radiogroup" aria-labelledby="assembly-mode-label">
-                                <label v-for="mode in ASSEMBLY_MODES" :key="mode.value" class="square-radio-label">
-                                    <input type="radio" class="square-radio" name="assembly-mode"
-                                           :checked="assemblyMode === mode.value"
-                                           @click="selectAssemblyMode(mode.value)"/>
-                                    {{ mode.label }}
-                                </label>
-                            </div>
-                        </div>
-                        <div class="assembly-table-container">
-                            <table class="assembly-table" aria-label="装配件/容器清单" @keydown.esc.stop="selectAssemblyRow(null)">
-                                <thead><tr><th scope="col">序号</th><th scope="col">装配件/容器类型</th><th scope="col">打包类型</th></tr></thead>
-                                <tbody>
-                                    <tr v-for="(recipe, index) in assemblyRecipes" :key="index"
-                                        :class="{selected: selectedAssemblyRow === index}"
-                                        :aria-selected="selectedAssemblyRow === index" tabindex="0"
-                                        @click="selectAssemblyRow(index)"
-                                        @keydown.enter.prevent="selectAssemblyRow(index)" @keydown.space.prevent="selectAssemblyRow(index)">
-                                        <th scope="row">{{ index + 1 }}</th>
-                                        <td :title="recipe.productType">{{ recipe.productType }}</td>
-                                        <td :title="getAssemblyPackingType(recipe, assemblyMode)">{{ getAssemblyPackingType(recipe, assemblyMode) }}</td>
-                                    </tr>
-                                </tbody>
-                            </table>
-                        </div>
-                        <div class="assembly-actions">
-                            <button type="button" @click="openAssemblyRecipe(null)">增加行</button>
-                            <button type="button" :disabled="selectedAssemblyRow === null" @click="deleteAssemblyRecipe">删除行</button>
-                            <button type="button" :disabled="selectedAssemblyRow === null" @click="openAssemblyRecipe(selectedAssemblyRow)">编辑行</button>
-                        </div>
-                    </div>
-                    <!-- 拆卸站 -->
-                    <div v-if="selectedItem.type === 'disassemblyWorkstation'" class="input-settings" :key="selectedItem.id">
-                        <div class="section-title">拆卸站属性</div>
-                        <div class="prop-row input-property-row">
-                            <label class="prop-key" for="disassembly-unit-count">单元数量</label>
-                            <input id="disassembly-unit-count" class="property-input" type="number" min="1" step="1"
-                                   :value="disassemblyUnitCount" title="同时可用于拆卸的单元数量"
-                                   @change="handleDisassemblyUnitCountChange" @blur="handleDisassemblyUnitCountChange"
-                                   @keydown.enter.prevent="$event.target.blur()"/>
-                            <span class="property-unit">个</span>
-                        </div>
-                        <div class="prop-row assembly-mode-row">
-                            <span id="disassembly-mode-label" class="prop-key">拆卸模式</span>
-                            <div class="workpiece-display-options" role="radiogroup" aria-labelledby="disassembly-mode-label">
-                                <label v-for="mode in DISASSEMBLY_MODES" :key="mode.value" class="square-radio-label">
-                                    <input type="radio" class="square-radio" name="disassembly-mode"
-                                           :checked="disassemblyMode === mode.value"
-                                           @change="emit('update-component-properties', {id: selectedItem.id, disassemblyMode: mode.value})"/>
-                                    {{ mode.label }}
-                                </label>
-                            </div>
-                        </div>
-                        <p v-if="disassemblyMode === 'container'" class="disassembly-hint">容器到站即卸载，无需配置 BOM。</p>
-                        <div class="assembly-table-container">
-                            <table class="assembly-table" aria-label="拆卸站装配件/容器清单" @keydown.esc.stop="selectDisassemblyRow(null)">
-                                <thead><tr><th scope="col">序号</th><th scope="col">装配件/容器类型</th><th scope="col">名称</th></tr></thead>
-                                <tbody>
-                                    <tr v-for="(recipe, index) in disassemblyRecipes" :key="index"
-                                        :class="{selected: selectedDisassemblyRow === index}"
-                                        :aria-selected="selectedDisassemblyRow === index" tabindex="0"
-                                        @click="selectDisassemblyRow(index)"
-                                        @keydown.enter.prevent="selectDisassemblyRow(index)" @keydown.space.prevent="selectDisassemblyRow(index)">
-                                        <th scope="row">{{ index + 1 }}</th>
-                                        <td :title="recipe.productType">{{ recipe.productType }}</td>
-                                        <td :title="recipe.name">{{ recipe.name }}</td>
-                                    </tr>
-                                </tbody>
-                            </table>
-                        </div>
-                        <div class="assembly-actions">
-                            <button type="button" @click="openDisassemblyRecipe(null)">增加行</button>
-                            <button type="button" :disabled="selectedDisassemblyRow === null" @click="deleteDisassemblyRecipe">删除行</button>
-                            <button type="button" :disabled="selectedDisassemblyRow === null" @click="openDisassemblyRecipe(selectedDisassemblyRow)">编辑行</button>
-                        </div>
-                    </div>
-                    <!-- 缓冲区 -->
-                    <div v-if="selectedItem.type === 'buffer'" class="input-settings" :key="selectedItem.id">
-                        <div class="section-title">缓冲区属性</div>
-                        <div class="prop-row input-property-row buffer-property-row">
-                            <label class="prop-key" for="buffer-capacity">缓冲区最大容量</label>
-                            <input id="buffer-capacity" class="property-input" type="number" min="-1" step="1"
-                                   :value="bufferCapacity" title="-1 表示无限容量；其余请输入正整数。在途工件也占用容量。"
-                                   @change="handleBufferPropertyChange('bufferCapacity', $event)"
-                                   @blur="handleBufferPropertyChange('bufferCapacity', $event)"
-                                   @keydown.enter.prevent="$event.target.blur()"/>
-                            <span class="property-unit">个</span>
-                        </div>
-                        <div class="prop-row input-property-row buffer-property-row">
-                            <label class="prop-key" for="buffer-minimum-stay">最短停留时间</label>
-                            <input id="buffer-minimum-stay" class="property-input" type="text"
-                                   :value="formatGenerationInterval(minimumStayTime)"
-                                   title="定值，格式：dd:hh:mm:ss.ms，到站后开始计时"
-                                   @change="handleBufferPropertyChange('minimumStayTime', $event)"
-                                   @blur="handleBufferPropertyChange('minimumStayTime', $event)"
-                                   @keydown.enter.prevent="$event.target.blur()"/>
-                        </div>
-                    </div>
-                </div>
             </div>
         </div>
     </div>
 </template>
 
 <script setup>
-import {computed, ref, watch} from "vue";
+import {computed, ref, useId, watch} from "vue";
 import {getComponentLabel} from "../utils/componentLabel.js";
 import {STATION_TYPES, getStationType, getComponentFootprint, getComponentCenter, getComponentQuarterTurns} from "../utils/stations.js";
 import clockwiseIcon from "../assets/icons/clockwise.svg";
 import anticlockwiseIcon from "../assets/icons/anticlockwise.svg";
-import {getPathWidth} from "../utils/agvPath.js";
-import {parseAgvRange} from "../utils/agvConfiguration.js";
+import {AGV_PATH_DIRECTIONS, getAgvPathDirection, getPathWidth} from "../utils/agvPath.js";
 import {CIRCULAR_OBSTACLE_TYPE, getCircleRadius, getDefaultShadowColor, MIN_CIRCLE_RADIUS, RESIZABLE_COMPONENT_TYPES} from "../utils/componentAppearance.js";
 import {formatTriangleValue, getLocalTriangleVertices, getTriangleParameters, TRIANGLE_FIELDS, TRIANGULAR_OBSTACLE_TYPE} from "../utils/triangleObstacle.js";
 import {getWallSettings, RECTANGULAR_WALL_TYPE, WALL_SIDES, WALL_THICKNESS_MODES} from "../utils/rectangularWall.js";
-import {INPUT_ENTITY_TYPES, INPUT_PROPERTY_DEFAULTS, getInputType, isValidInputProperty, parseGenerationInterval, formatGenerationInterval} from "../utils/inputRules.js";
-import {WORKSTATION_PROPERTY_DEFAULTS, PARALLEL_WORKSTATION_PROPERTY_DEFAULTS, isValidWorkstationProperty, isValidParallelWorkstationProperty} from "../utils/workstationProperties.js";
-import {DEFAULT_WORKPIECE_SPEED, getEditableRouteGeometry} from "../utils/connectionLine.js";
-import {ASSEMBLY_MODES, getAssemblyPackingType, getAssemblyUnitCount, isValidAssemblyUnitCount} from "../utils/assemblyRecipes.js";
-import {DISASSEMBLY_MODES, getDisassemblyUnitCount, isValidDisassemblyUnitCount} from "../utils/disassemblyRecipes.js";
-import {getBufferProperty, isValidBufferProperty} from "../utils/bufferProperties.js";
-import {getComponentPorts, getComponentPortOffset, isValidComponentPortOffset} from "../utils/componentPorts.js";
+import {DEFAULT_WORKPIECE_SPEED, getConveyorWidth, getEditableRouteGeometry} from "../utils/connectionLine.js";
+import {COMPONENT_PORT_COLORS, areComponentPortsEnabled, getComponentPorts,
+    getComponentPortOffset, isValidComponentPortOffset} from "../utils/componentPorts.js";
 // 声明接受父组件传来的两个对象
 const props = defineProps({
     // 当前选中的控件对象（由父组件根据 selectedId 查出后传入）
@@ -583,9 +343,15 @@ const props = defineProps({
         default: () => [],
     },
     canvasBoundary: {type: Object, default: null},
-    processOnly: {type: Boolean, default: false},
 });
 const emit = defineEmits(["update-component-properties", "update-component-position", "open-dialog"]);
+const pathDirectionGroup = useId();
+const pathDirection = computed(() => getAgvPathDirection(props.selectedItem));
+const pathDirectionOptions = [
+    {value: 'forward', label: '正向', title: '按初始连线方向行驶'},
+    {value: 'reverse', label: '反向', title: '按初始连线的反方向行驶'},
+    {value: 'bidirectional', label: '双向', title: '允许两个方向通行'},
+];
 const wallSettings = computed(() => props.selectedItem?.type === RECTANGULAR_WALL_TYPE
     ? getWallSettings(props.selectedItem) : null);
 const wallNumericFields = [
@@ -621,16 +387,26 @@ function handleCircleRadiusBlur(event) {
 
 const triangleParameters = computed(() => props.selectedItem?.type === TRIANGULAR_OBSTACLE_TYPE
     ? getTriangleParameters(getLocalTriangleVertices(props.selectedItem)) : null);
-const bufferCapacity = computed(() => getBufferProperty(props.selectedItem, 'bufferCapacity'));
-const minimumStayTime = computed(() => getBufferProperty(props.selectedItem, 'minimumStayTime'));
 const componentPorts = computed(() => getComponentPorts(props.selectedItem).map(port => ({
     ...port, offset: getComponentPortOffset(props.selectedItem, port.key),
 })));
+const portGroups = computed(() => [
+    {key: 'conveyor', title: '传送带上下料点'},
+    {key: 'agv', title: 'AGV上下料点'},
+].map(group => ({...group, enabled: areComponentPortsEnabled(props.selectedItem, group.key),
+    ports: componentPorts.value.filter(port => port.group === group.key),
+})).filter(group => group.ports.length));
 const portError = ref('');
+watch(() => props.selectedItem?.id, () => { portError.value = ''; });
+
+function handlePortAvailabilityChange(group, enabled) {
+    portError.value = '';
+    emit('update-component-properties', {id: props.selectedItem.id, portAvailability: {group, enabled}});
+}
 
 function handlePortCoordinateChange(key, axis, event) {
     const port = componentPorts.value.find(entry => entry.key === key);
-    if (!port) return;
+    if (!port || !areComponentPortsEnabled(props.selectedItem, port.group)) return;
     const raw = event.target.value.trim();
     const point = {...port.offset, [axis]: raw === '' ? NaN : Number(raw)};
     if (!isValidComponentPortOffset(props.selectedItem, point)) {
@@ -645,106 +421,9 @@ function handlePortCoordinateChange(key, axis, event) {
     }
 }
 
-function handleBufferPropertyChange(field, event) {
-    const item = props.selectedItem;
-    if (item?.type !== 'buffer') return;
-    const duration = field === 'minimumStayTime';
-    const raw = event.target.value;
-    const value = duration ? parseGenerationInterval(raw, {allowZero: true}) : Number(raw);
-    const current = getBufferProperty(item, field);
-    const valid = isValidBufferProperty(field, value);
-    const displayValue = valid ? value : current;
-    event.target.value = duration ? formatGenerationInterval(displayValue) : String(displayValue);
-    if (valid && value !== current) emit('update-component-properties', {id: item.id, [field]: value});
-}
-const assemblyMode = computed(() => props.selectedItem?.assemblyMode ?? 'parts');
-const assemblyUnitCount = computed(() => getAssemblyUnitCount(props.selectedItem));
-const assemblyRecipes = computed(() => props.selectedItem?.assemblyRecipes ?? []);
-const selectedAssemblyRow = ref(null);
-const assemblyModeForEdit = ref(null);
-const disassemblyMode = computed(() => props.selectedItem?.disassemblyMode ?? 'parts');
-const disassemblyUnitCount = computed(() => getDisassemblyUnitCount(props.selectedItem));
-const disassemblyRecipes = computed(() => props.selectedItem?.disassemblyRecipes ?? []);
-const selectedDisassemblyRow = ref(null);
-watch(() => props.selectedItem?.id, () => {
-    selectAssemblyRow(null);
-    selectDisassemblyRow(null);
-    portError.value = '';
-});
-
-function handleDisassemblyUnitCountChange(event) {
-    const item = props.selectedItem;
-    if (item?.type !== 'disassemblyWorkstation') return;
-    const count = Number(event.target.value);
-    const current = disassemblyUnitCount.value;
-    event.target.value = String(isValidDisassemblyUnitCount(count) ? count : current);
-    if (isValidDisassemblyUnitCount(count) && count !== current) {
-        emit('update-component-properties', {id: item.id, disassemblyUnitCount: count});
-    }
-}
-
-function selectDisassemblyRow(index) {
-    selectedDisassemblyRow.value = selectedDisassemblyRow.value === index ? null : index;
-}
-
-function openDisassemblyRecipe(rowIndex) {
-    if (rowIndex !== null && !disassemblyRecipes.value[rowIndex]) return;
-    emit('open-dialog', {itemId: props.selectedItem.id, dialogType: 'disassembly-recipe', rowIndex});
-}
-
-function deleteDisassemblyRecipe() {
-    if (!disassemblyRecipes.value[selectedDisassemblyRow.value]) return;
-    emit('update-component-properties', {
-        id: props.selectedItem.id,
-        disassemblyRecipes: disassemblyRecipes.value.filter((_, index) => index !== selectedDisassemblyRow.value),
-    });
-    selectDisassemblyRow(null);
-}
-
-function handleAssemblyUnitCountChange(event) {
-    const item = props.selectedItem;
-    if (item?.type !== 'assemblyWorkstation') return;
-    const count = Number(event.target.value);
-    const current = assemblyUnitCount.value;
-    if (!isValidAssemblyUnitCount(count)) {
-        event.target.value = String(current);
-        return;
-    }
-    event.target.value = String(count);
-    if (count !== current) emit('update-component-properties', {id: item.id, assemblyUnitCount: count});
-}
-
-function selectAssemblyRow(index) {
-    selectedAssemblyRow.value = selectedAssemblyRow.value === index ? null : index;
-    assemblyModeForEdit.value = null;
-}
-
-function selectAssemblyMode(mode) {
-    emit('update-component-properties', {id: props.selectedItem.id, assemblyMode: mode});
-    const recipe = assemblyRecipes.value[selectedAssemblyRow.value];
-    assemblyModeForEdit.value = recipe ? {recipe, mode} : null;
-}
-
-function openAssemblyRecipe(rowIndex) {
-    const recipe = assemblyRecipes.value[rowIndex];
-    if (rowIndex !== null && !recipe) return;
-    const pending = assemblyModeForEdit.value;
-    emit('open-dialog', {
-        itemId: props.selectedItem.id, dialogType: 'assembly-recipe', rowIndex,
-        editMode: pending && pending.recipe === recipe ? pending.mode : undefined,
-    });
-}
-
-function deleteAssemblyRecipe() {
-    if (!assemblyRecipes.value[selectedAssemblyRow.value]) return;
-    emit('update-component-properties', {
-        id: props.selectedItem.id,
-        assemblyRecipes: assemblyRecipes.value.filter((_, index) => index !== selectedAssemblyRow.value),
-    });
-    selectAssemblyRow(null);
-}
 const connectionGeometry = computed(() => getEditableRouteGeometry(props.selectedItem, props.placedComponents));
 const connectionWorkpieceSpeed = computed(() => props.selectedItem?.workpieceSpeed ?? DEFAULT_WORKPIECE_SPEED);
+const conveyorWidth = computed(() => getConveyorWidth(props.selectedItem));
 const connectionEndpointOptions = [{value: 'to', label: '终点'}, {value: 'from', label: '起点'}];
 const connectionAffectedEndpoint = computed(() => props.selectedItem?.affectedEndpoint === 'from' ? 'from' : 'to');
 const formatConnectionNumber = value => Number(value.toFixed(4));
@@ -753,12 +432,14 @@ const readConnectionNumber = value => String(value).trim() === '' ? NaN : Number
 
 const handleConnectionPropertyChange = (field, event) => {
     if (props.selectedItem?.type !== 'connectionLine') return;
+    const isWidth = field === 'conveyorWidth';
+    const current = isWidth ? conveyorWidth.value : connectionWorkpieceSpeed.value;
     const value = readConnectionNumber(event.target.value);
-    if (!Number.isFinite(value) || value < 0) {
-        event.target.value = String(connectionWorkpieceSpeed.value);
+    if (!Number.isFinite(value) || value < 0 || (isWidth && value === 0)) {
+        event.target.value = String(current);
         return;
     }
-    if (value !== connectionWorkpieceSpeed.value) emit('update-component-properties', {id: props.selectedItem.id, [field]: value});
+    if (value !== current) emit('update-component-properties', {id: props.selectedItem.id, [field]: value});
 };
 
 const connectionCellEdit = ref(null);
@@ -801,95 +482,8 @@ watch(() => props.selectedItem?.id, () => {
     connectionCellError.value = '';
 });
 
-const workpieceDisplayOptions = [
-    {value: 'recommended', label: '按推荐大小'},
-    {value: 'actual', label: '按实际大小'},
-];
-const inputProperties = computed(() => Object.fromEntries(
-    Object.entries(INPUT_PROPERTY_DEFAULTS).map(([field, defaultValue]) =>
-        [field, field === 'inputType' ? getInputType(props.selectedItem) : props.selectedItem?.[field] ?? defaultValue]),
-));
-const workstationTimeProperties = [
-    {field: 'processingTime', label: '加工时长'},
-    {field: 'setupTime', label: '准备时长'},
-];
-const workstationProperties = computed(() => Object.fromEntries(
-    Object.entries(WORKSTATION_PROPERTY_DEFAULTS).map(([field, defaultValue]) =>
-        [field, props.selectedItem?.[field] ?? defaultValue]),
-));
-const parallelWorkstationProperties = computed(() => Object.fromEntries(
-    Object.entries(PARALLEL_WORKSTATION_PROPERTY_DEFAULTS).map(([field, defaultValue]) =>
-        [field, props.selectedItem?.[field] ?? defaultValue]),
-));
-const handleEquipmentCountChange = (event) => {
-    const item = props.selectedItem;
-    if (item?.type !== 'parallelWorkstation') return;
-    const raw = event.target.value.trim();
-    const count = raw === '' ? NaN : Number(raw);
-    if (!isValidParallelWorkstationProperty('equipmentCount', count)) {
-        event.target.value = String(parallelWorkstationProperties.value.equipmentCount);
-        return;
-    }
-    event.target.value = String(count);
-    if (count !== parallelWorkstationProperties.value.equipmentCount) {
-        emit('update-component-properties', {id: item.id, equipmentCount: count});
-    }
-};
-const handleWorkstationTimeChange = (field, event) => {
-    const item = props.selectedItem;
-    if (item?.type !== 'workstation' && item?.type !== 'parallelWorkstation') return;
-    const seconds = parseGenerationInterval(event.target.value, {allowZero: true});
-    if (!isValidWorkstationProperty(field, seconds)) {
-        event.target.value = formatGenerationInterval(workstationProperties.value[field]);
-        return;
-    }
-    event.target.value = formatGenerationInterval(seconds);
-    if (seconds !== workstationProperties.value[field]) {
-        emit('update-component-properties', {id: item.id, [field]: seconds});
-    }
-};
-const handleGenerationIntervalChange = (event) => {
-    const item = props.selectedItem;
-    if (item?.type !== 'systemInput') return;
-    const seconds = parseGenerationInterval(event.target.value);
-    if (!isValidInputProperty('generationInterval', seconds)) {
-        event.target.value = formatGenerationInterval(inputProperties.value.generationInterval);
-        return;
-    }
-    event.target.value = formatGenerationInterval(seconds);
-    if (seconds !== inputProperties.value.generationInterval) {
-        emit('update-component-properties', {id: item.id, generationInterval: seconds});
-    }
-};
-const handleInputPropertyChange = (field, event) => {
-    const item = props.selectedItem;
-    if (item?.type !== 'systemInput') return;
-    const raw = event.target.value.trim();
-    let value = raw === '' ? NaN : Number(raw);
-    if (field === 'inputCloseEnabled') value = event.target.checked;
-    if (field === 'inputType') value = raw;
-    if (!isValidInputProperty(field, value)) {
-        event.target.value = String(inputProperties.value[field]);
-        return;
-    }
-    if (value !== inputProperties.value[field]) {
-        emit('update-component-properties', {id: item.id, [field]: value});
-    }
-};
 const shadowColor = computed(() => props.selectedItem?.shadowColor || getDefaultShadowColor(props.selectedItem?.type));
 const pathWidthInMeters = computed(() => props.selectedItem ? Number(getPathWidth(props.selectedItem).toFixed(2)) : 1);
-const agvRangeText = computed(() => String(props.selectedItem?.agvRangeEnabled ? props.selectedItem.agvRange ?? '∞' : '∞'));
-
-function handleAgvRangeChange(event) {
-    const item = props.selectedItem;
-    if (item?.type !== 'AGVconfiguration' || !item.agvRangeEnabled) return;
-    const range = parseAgvRange(event.target.value);
-    if (range !== undefined && range !== (item.agvRange ?? null)) {
-        emit('update-component-properties', {id: item.id, agvRange: range});
-    }
-    event.target.value = agvRangeText.value;
-}
-
 const handlePathWidthChange = (event) => {
     const item = props.selectedItem;
     if (item?.type !== "AGVpath") return;
@@ -996,60 +590,10 @@ const handleShadowColorChange = (event) => {
 </script>
 
 <style scoped>
-.input-settings { display: flex; flex-direction: column; gap: 10px; }
-.prop-row.input-property-row { display: grid; }
-.input-property-row { grid-template-columns: 84px minmax(0, 1fr) 14px; gap: 6px; }
-.input-rule-row { grid-template-columns: 84px minmax(0, 1fr) 28px; }
-.buffer-property-row { grid-template-columns: 96px minmax(0, 1fr) 14px; }
-.input-close-row { grid-template-columns: 84px minmax(0, 1fr) 14px auto; }
-.input-property-row .property-input { box-sizing: border-box; width: 100%; min-width: 0; height: 28px; background: white; }
-.input-property-row .property-input:focus { outline: 2px solid #93c5fd; outline-offset: 1px; }
-.input-property-row .property-input:disabled { background: #f3f4f6; color: #9ca3af; cursor: not-allowed; }
-.input-type-control { position: relative; min-width: 0; }
-.input-type-control .property-input {
-    appearance: none;
-    padding: 3px 28px 3px 8px;
-    border-radius: 5px;
-    cursor: pointer;
-}
-.input-type-control .property-input:hover { border-color: #94a3b8; }
-.input-type-control::after {
-    content: '';
-    position: absolute;
-    top: 50%;
-    right: 11px;
-    width: 6px;
-    height: 6px;
-    border: solid #475569;
-    border-width: 0 1.5px 1.5px 0;
-    transform: translateY(-70%) rotate(45deg);
-    pointer-events: none;
-}
-.input-rule-row .btn { justify-content: center; min-width: 0; margin: 0; padding: 4px; }
-.input-rule-row .btn-img { margin: 0; }
-.input-close-toggle { display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; color: #6b7280; cursor: pointer; }
-.input-close-toggle input { margin: 0; accent-color: #0780ff; }
-.workpiece-display-row { grid-template-columns: 84px minmax(0, 1fr); align-items: start; }
-.workpiece-display-options { display: flex; flex-direction: column; gap: 8px; }
-.assembly-mode-row { align-items: flex-start; }
-.disassembly-hint { margin: 0; font-size: 12px; color: #6b7280; }
-.assembly-table-container { max-height: 180px; overflow: auto; border: 1px solid #d1d5db; border-radius: 4px; }
-.assembly-table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 12px; }
-.assembly-table th, .assembly-table td { padding: 6px 3px; text-align: center; font-weight: normal; }
-.assembly-table thead { position: sticky; top: 0; background: #f3f4f6; }
-.assembly-table th:first-child { width: 36px; }
-.assembly-table th:last-child { width: 76px; }
-.assembly-table td { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.assembly-table tbody tr { cursor: pointer; border-top: 1px solid #e5e7eb; }
-.assembly-table tr.selected { background: #dbeafe; color: #1e40af; }
-.assembly-table tr:focus-visible { outline: 1px solid #2563eb; outline-offset: -1px; }
 .assembly-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .assembly-actions button { flex: 1 0 auto; }
-.assembly-actions button,
-.property-action-button { padding: 4px 6px; border: 1px solid #d1d5db; border-radius: 4px; background: white; font: inherit; font-size: 12px; cursor: pointer; }
-.assembly-actions button:hover,
-.property-action-button:hover { background-color: #e8eaf0; }
-.assembly-actions button:disabled { opacity: .5; cursor: default; }
+.assembly-actions button { padding: 4px 6px; border: 1px solid #d1d5db; border-radius: 4px; background: white; font: inherit; font-size: 12px; cursor: pointer; }
+.assembly-actions button:hover { background-color: #e8eaf0; }
 .shape-properties-table { width: 100%; border-collapse: collapse; border: 1px solid #dbe2eb; font-size: 13px; }
 .shape-properties-table th, .shape-properties-table td {
     padding: 5px 8px;
@@ -1215,9 +759,16 @@ const handleShadowColorChange = (event) => {
     align-items: center;
 }
 .component-ports { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
+.port-section-title { display: flex; align-items: center; gap: 8px; }
+.port-legend { display: inline-flex; align-items: center; gap: 5px; }
+.port-legend span { width: 10px; height: 10px; border: 2px solid currentColor; background: white; }
+.port-legend .round { border-radius: 50%; }
+.port-enable-row { width: fit-content; cursor: pointer; }
+.port-enable-row input { accent-color: #0780ff; }
 .prop-row.port-row { display: grid; grid-template-columns: 60px minmax(0, 1fr) minmax(0, 1fr); gap: 6px; }
 .port-coordinate { display: flex; align-items: center; gap: 4px; color: #6b7280; min-width: 0; }
 .port-coordinate .property-input { box-sizing: border-box; width: 100%; min-width: 0; }
+.port-coordinate .property-input:disabled { background: #f3f4f6; color: #9ca3af; cursor: not-allowed; }
 .port-error { margin: 0; color: #b91c1c; font-size: 12px; }
 
 .rotation-buttons { display: flex; gap: 6px; }
@@ -1287,6 +838,67 @@ const handleShadowColorChange = (event) => {
     flex: 1;
     color: #374151;
     word-break: break-all;
+}
+
+.path-direction-control {
+    position: relative;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    flex: 1;
+    max-width: 210px;
+    padding: 3px;
+    border: 1px solid #dbe2eb;
+    border-radius: 7px;
+    background: #eef2f7;
+}
+
+.path-direction-control::before {
+    content: "";
+    position: absolute;
+    inset: 3px auto 3px 3px;
+    width: calc((100% - 6px) / 3);
+    border-radius: 4px;
+    background: #fff;
+    box-shadow: 0 1px 3px #0f172a26;
+    transform: translateX(calc(var(--direction-index) * 100%));
+    transition: transform 160ms ease;
+    pointer-events: none;
+}
+
+.path-direction-control label {
+    position: relative;
+    min-width: 0;
+    cursor: pointer;
+    text-align: center;
+}
+
+.path-direction-control input {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    opacity: 0;
+}
+
+.path-direction-control span {
+    display: block;
+    padding: 4px 0;
+    border-radius: 4px;
+    color: #475569;
+    white-space: nowrap;
+}
+
+.path-direction-control input:checked + span {
+    color: #1d4ed8;
+    font-weight: 600;
+}
+
+.path-direction-control input:focus-visible + span {
+    outline: 2px solid #3b82f6;
+    outline-offset: -2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .path-direction-control::before { transition: none; }
 }
 
 </style>

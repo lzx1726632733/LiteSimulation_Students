@@ -1,10 +1,15 @@
 import {getComponentCenter} from './stations.js';
 import {RESIZABLE_COMPONENT_TYPES_WITHOUT_PORTS} from './componentAppearance.js';
-import {getComponentPortPosition} from './componentPorts.js';
+import {areComponentPortsEnabled, getComponentPortPosition} from './componentPorts.js';
 import {getPathParameters, pointOnPathSegment} from './agvPath.js';
 
 export const DEFAULT_WORKPIECE_SPEED = 1;
+export const DEFAULT_CONVEYOR_WIDTH = 1;
 const EPS = 1e-9;
+
+export function getConveyorWidth(line) {
+    return Number.isFinite(line?.conveyorWidth) && line.conveyorWidth > 0 ? line.conveyorWidth : DEFAULT_CONVEYOR_WIDTH;
+}
 
 // 绘制、属性和运送统一使用起点的下料点及终点的上料点。
 export function getConnectionGeometry(line, components) {
@@ -19,15 +24,16 @@ export function getConnectionGeometry(line, components) {
     const waypoints = line.waypoints ?? [];
     const nodes = [start, ...waypoints, end];
     const path = getPathParameters(nodes, line);
-    return Number.isFinite(path?.length) ? {from, to, start, end, ...path} : null;
+    const enabled = areComponentPortsEnabled(from, 'conveyor') && areComponentPortsEnabled(to, 'conveyor');
+    return Number.isFinite(path?.length) ? {from, to, start, end, enabled, ...path} : null;
 }
 
 export function getEditableRouteGeometry(item, components) {
     if (item?.type !== 'AGVpath') return getConnectionGeometry(item, components);
     const path = getPathParameters(item.nodes, item);
     if (!Number.isFinite(path?.length)) return null;
-    const from = components.find(component => component.id === item.fromId && component.type === 'node');
-    const to = components.find(component => component.id === item.toId && component.type === 'node');
+    const from = components.find(component => component.id === item.fromId);
+    const to = components.find(component => component.id === item.toId);
     return {...path, from, to};
 }
 

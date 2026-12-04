@@ -7,6 +7,7 @@ import {ASSEMBLY_TIME_TOLERANCE_MS, CONTAINER_TYPES, findAssemblyBatch, getAssem
 import {findDisassemblyRecipe, getDisassemblyUnitCount} from './disassemblyRecipes.js';
 import {getBufferProperty} from './bufferProperties.js';
 import {getComponentFootprint} from './stations.js';
+import {createAgvSimulation} from './agvSimulation.js';
 
 const MAX_VISIBLE_STACK_SIZE = 25;
 
@@ -21,6 +22,7 @@ function snapshotWorkpiece(part) {
 
 export function createInputSimulation(random = Math.random) {
     const workpieces = [];
+    const agv = createAgvSimulation();
     const sources = new Map();
     const stacks = new Map();
     const workstations = new Map();
@@ -34,6 +36,7 @@ export function createInputSimulation(random = Math.random) {
 
     function reset() {
         workpieces.length = 0;
+        agv.reset();
         sources.clear();
         stacks.clear();
         workstations.clear();
@@ -87,6 +90,7 @@ export function createInputSimulation(random = Math.random) {
         const routes = new Map();
         let changed = false;
         for (const part of workpieces) {
+            if (part.status === 'on-agv') continue;
             if ((part.assembly && part.packingType === 'Workpiece') || part.disassembly) continue;
             const source = byId.get(part.sourceId);
             if (!source) continue;
@@ -126,12 +130,14 @@ export function createInputSimulation(random = Math.random) {
         }
         for (let index = workpieces.length - 1; index >= 0; index--) {
             const part = workpieces[index];
+            if (part.status === 'on-agv') continue;
             const owner = byId.get(part.attachedComponentId);
-            if (part.status === 'moving' && owner && !routes.has(owner.id)) {
+            const onLine = part.status === 'moving' || part.status === 'agv-waiting-line';
+            if (onLine && owner && !routes.has(owner.id)) {
                 routes.set(owner.id, getConnectionGeometry(owner, components));
             }
-            const route = part.status === 'moving' ? routes.get(owner?.id) : null;
-            if (!owner || (part.status === 'moving' && !route)) {
+            const route = onLine ? routes.get(owner?.id) : null;
+            if (!owner || (onLine && !route)) {
                 workpieces.splice(index, 1);
                 changed = true;
                 continue;
@@ -201,11 +207,13 @@ export function createInputSimulation(random = Math.random) {
     }
 
     function isComplete() {
-        return !hasPendingGeneration && workpieces.every(part => part.status === 'stacked' || part.status === 'completed');
+        return !hasPendingGeneration && !agv.isBusy() &&
+            workpieces.every(part => part.status === 'stacked' || part.status === 'completed');
     }
 
     function advanceTo(timeMilliseconds, components) {
         let changed = syncAttachments(components);
+        changed = agv.initialize(components) || changed;
         // 发运、到达和工序结束共享时间轴，补帧时也按实际时间占用和释放名额。
         const events = createEventQueue();
         const stationDispatches = new Map();
@@ -216,14 +224,17 @@ export function createInputSimulation(random = Math.random) {
         const routesByLine = new Map();
         const occupied = new Map();
         const instantaneousRoutes = new Map();
+        const instantaneousCalls = new WeakMap();
         const schedule = event => {
             if (event.at <= timeMilliseconds) events.push(event);
         };
+        agv.scheduleEvents(schedule);
         for (const line of components) {
             if (line.type !== 'connectionLine' || line.fromId === line.toId) continue;
             const geometry = getConnectionGeometry(line, components);
             if (!geometry) continue;
             routesByLine.set(line.id, geometry);
+            if (!geometry.enabled) continue;
             if (geometry.to.type === 'buffer') {
                 if (inboundBufferLines.has(line.toId)) continue;
                 inboundBufferLines.set(line.toId, line);
@@ -232,9 +243,21 @@ export function createInputSimulation(random = Math.random) {
         }
         for (const part of workpieces) {
             const owner = byId.get(part.attachedComponentId);
-            const buffer = part.status === 'moving' ? byId.get(owner?.toId) : owner;
-            if (buffer?.type === 'buffer') occupied.set(buffer.id, (occupied.get(buffer.id) ?? 0) + 1);
+            const bufferId = part.status === 'agv-waiting-line' ? part.agvBufferId :
+                (part.status === 'moving' ? byId.get(owner?.toId) : owner)?.id;
+            if (byId.get(bufferId)?.type === 'buffer') occupied.set(bufferId, (occupied.get(bufferId) ?? 0) + 1);
         }
+        const reserveBuffer = id => {
+            if (byId.get(id)?.type === 'buffer') occupied.set(id, (occupied.get(id) ?? 0) + 1);
+        };
+        for (const id of agv.reservedDestinations()) reserveBuffer(id);
+        const dispatchAgvs = at => agv.dispatch(at, schedule, id => {
+            const destination = byId.get(id);
+            if (!destination) return false;
+            if (destination.type !== 'buffer') return true;
+            const capacity = getBufferProperty(destination, 'bufferCapacity');
+            return capacity === -1 || (occupied.get(id) ?? 0) < capacity;
+        }, reserveBuffer);
 
         hasPendingGeneration = false;
         for (const input of components.filter(component => component.type === 'systemInput')) {
@@ -256,9 +279,6 @@ export function createInputSimulation(random = Math.random) {
             const recommendedWidth = (input.width ?? DEFAULT_COMPONENT_SIZES.systemInput.width) * 2 / 3;
             const recommendedHeight = (input.height ?? DEFAULT_COMPONENT_SIZES.systemInput.height) / 3;
             if (!(recommendedWidth > 0 && recommendedHeight > 0 && Number.isFinite(recommendedWidth) && Number.isFinite(recommendedHeight))) continue;
-            const route = outboundRoutes.get(input.id);
-            const reservesBuffer = route?.to.type === 'buffer';
-            const moving = route && !reservesBuffer;
             while (due <= timeMilliseconds && due < closes && state.count < maximum) {
                 const rule = sampleInputRule(rules, random);
                 const actualLength = (rule.length ?? INPUT_RULE_DEFAULT_DIMENSIONS.length) / 1000;
@@ -268,8 +288,8 @@ export function createInputSimulation(random = Math.random) {
                 const part = {
                     id: `workpiece-${runId}-${nextId++}`, type: 'workpiece',
                     sourceId: input.id, sourceName: getComponentLabel(input), sequence: ++state.count,
-                    attachedComponentId: moving ? route.line.id : input.id,
-                    status: moving ? 'moving' : 'stacked', angle: moving ? route.angle : 0,
+                    attachedComponentId: input.id,
+                    status: 'stacked', angle: 0,
                     partType: getInputRuleCategory(rule), packingType: inputType, name: rule.name ?? '',
                     fillColor: rule.fillColor ?? '#22c55e', borderColor: '#ff0000',
                     generatedAt: due / 1000, actualLength, actualWidth, width, height,
@@ -278,17 +298,56 @@ export function createInputSimulation(random = Math.random) {
                     stackHidden: false,
                 };
                 workpieces.push(part);
-                if (reservesBuffer) {
-                    schedule({kind: 'input-transfer', part, station: input, at: Math.max(due, lastAdvancedAt)});
-                } else if (!route) {
-                    addToStack(part, input, 'left');
-                }
+                schedule({kind: 'input-transfer', part, station: input, at: Math.max(due, lastAdvancedAt)});
                 state.lastGeneratedAt = due;
                 due += interval;
                 changed = true;
             }
             if (state.count < maximum && due < closes) hasPendingGeneration = true;
         }
+
+        const freeBuffer = (id, at) => {
+            if (byId.get(id)?.type !== 'buffer') return;
+            occupied.set(id, Math.max(0, (occupied.get(id) ?? 0) - 1));
+            const upstream = inboundBufferLines.get(id)?.fromId;
+            if (pendingTransfers.has(upstream)) scheduleTransfer(upstream, at);
+            if (agv.hasPendingRequests()) schedule({kind: 'agv-dispatch', at});
+        };
+        const tryCallAgv = (trigger, station, timing, at) => {
+            const settings = station.agvCall;
+            if (settings?.timing !== timing || trigger.agvReserved) return false;
+            // 零时长的装卸和线段也只在同一时刻触发一次同一个组件。
+            let calls = instantaneousCalls.get(trigger);
+            if (calls?.at !== at) {
+                calls = {at, stations: new Set()};
+                instantaneousCalls.set(trigger, calls);
+            }
+            if (calls.stations.has(station.id)) return false;
+            const matches = (part, rule) => part.partType === rule.partType && (!rule.partName || part.name === rule.partName);
+            for (const rule of settings.rows ?? []) {
+                if (!matches(trigger, rule) || !byId.has(rule.sourceId) || !byId.has(rule.destinationId) ||
+                    ![rule.loadingTime, rule.unloadingTime].every(duration => Number.isFinite(duration) && duration >= 0)) continue;
+                const sourceStack = stacks.get(rule.sourceId);
+                const part = rule.sourceId === station.id ? trigger : sourceStack?.parts.find(part => {
+                    if (part.agvReserved || !matches(part, rule)) return false;
+                    const transfer = pendingTransfers.get(rule.sourceId)?.find(entry => entry.part === part);
+                    if (transfer) return transfer.readyAt <= at;
+                    const assembly = assemblyStations.get(rule.sourceId);
+                    const disassembly = disassemblyStations.get(rule.sourceId);
+                    return (part.status === 'stacked' || part.status === 'completed') &&
+                        !assembly?.waiting.includes(part) && !disassembly?.waiting.includes(part) &&
+                        !part.stageEndsAt;
+                });
+                if (!part || !agv.enqueue(part, rule)) continue;
+                calls.stations.add(station.id);
+                part.agvBufferId = part.status === 'moving' ? byId.get(part.attachedComponentId)?.toId : part.attachedComponentId;
+                part.status = part.status === 'moving' ? 'agv-waiting-line' : 'agv-waiting';
+                dispatchAgvs(at);
+                changed = true;
+                return part === trigger;
+            }
+            return false;
+        };
 
         const scheduleArrival = part => {
             const line = byId.get(part.attachedComponentId);
@@ -308,13 +367,13 @@ export function createInputSimulation(random = Math.random) {
             visits.lines.add(line.id);
             schedule({kind: 'arrival', at, part, route});
         };
-        const sendDownstream = (part, outgoing, at) => {
+        const sendDownstream = (part, outgoing, at, owner) => {
             leaveStack(part);
             part.status = 'moving';
             part.attachedComponentId = outgoing.line.id;
             part.distanceTravelled = 0;
             part.lastMotionAt = at;
-            scheduleArrival(part);
+            if (!tryCallAgv(part, owner, 'after-exit', at)) scheduleArrival(part);
         };
         const scheduleTransfer = (ownerId, at) => schedule({kind: 'transfer-ready', ownerId, at});
         const queueTransfer = (part, owner, readyAt, record) => {
@@ -324,31 +383,40 @@ export function createInputSimulation(random = Math.random) {
             queue.push({part, readyAt, record});
             if (queue.length === 1) scheduleTransfer(owner.id, readyAt);
         };
+        const releaseInputPart = (part, input, at) => {
+            if (tryCallAgv(part, input, 'after-entry', at)) return;
+            const outgoing = outboundRoutes.get(input.id);
+            if (outgoing?.to.type === 'buffer') queueTransfer(part, input, at);
+            else if (!tryCallAgv(part, input, 'before-exit', at) && outgoing) sendDownstream(part, outgoing, at, input);
+        };
         const drainTransfers = (ownerId, at) => {
             const queue = pendingTransfers.get(ownerId);
             if (!queue?.length) return;
             const owner = byId.get(ownerId);
             const outgoing = outboundRoutes.get(ownerId);
-            if (!outgoing) {
-                for (const {part} of queue) {
-                    if (part.status !== 'stacked') changed = true;
-                    part.status = 'stacked';
-                }
-                return;
-            }
             const fromBuffer = owner.type === 'buffer';
-            const toBuffer = outgoing.to.type === 'buffer';
-            const speed = outgoing.line.workpieceSpeed ?? DEFAULT_WORKPIECE_SPEED;
+            const toBuffer = outgoing?.to.type === 'buffer';
+            const speed = outgoing?.line.workpieceSpeed ?? DEFAULT_WORKPIECE_SPEED;
             const capacity = toBuffer ? getBufferProperty(outgoing.to, 'bufferCapacity') : -1;
             while (queue.length) {
                 const {part, readyAt, record} = queue[0];
-                if (fromBuffer && part.status !== 'waiting') {
-                    part.status = 'waiting';
-                    changed = true;
+                if (part.agvReserved) {
+                    queue.shift();
+                    continue;
                 }
                 if (readyAt > at) {
                     scheduleTransfer(ownerId, readyAt);
                     break;
+                }
+                if (tryCallAgv(part, owner, 'before-exit', at)) {
+                    queue.shift();
+                    continue;
+                }
+                if (!outgoing) {
+                    if (part.status !== 'stacked') changed = true;
+                    part.status = 'stacked';
+                    queue.shift();
+                    continue;
                 }
                 // 出线停住或下游没有空位时，工件仍留在原处。
                 if (fromBuffer && outgoing.length > 0 && !(speed > 0 && Number.isFinite(speed))) break;
@@ -363,13 +431,9 @@ export function createInputSimulation(random = Math.random) {
                 if (toBuffer && capacity !== -1 && reserved >= capacity) break;
                 queue.shift();
                 if (toBuffer) occupied.set(outgoing.to.id, reserved + 1);
-                if (fromBuffer) {
-                    occupied.set(ownerId, (occupied.get(ownerId) ?? 0) - 1);
-                    const upstream = inboundBufferLines.get(ownerId)?.fromId;
-                    if (pendingTransfers.has(upstream)) scheduleTransfer(upstream, at);
-                }
+                if (fromBuffer) freeBuffer(ownerId, at);
                 if (record) record.departedAt = at / 1000;
-                sendDownstream(part, outgoing, at);
+                sendDownstream(part, outgoing, at, owner);
                 changed = true;
             }
             if (!queue.length) pendingTransfers.delete(ownerId);
@@ -393,15 +457,15 @@ export function createInputSimulation(random = Math.random) {
             Object.assign(part, {status: 'stacked', distanceTravelled: 0, lastMotionAt: at, stackHidden: false});
             workpieces.push(part);
             if (inherited.size) instantaneousRoutes.set(part, {at, lines: new Set(inherited)});
+            addToStack(part, station, 'center');
             if (outgoing && !(outgoing.length === 0 && inherited.has(outgoing.line.id))) {
                 if (outgoing.to.type === 'buffer') {
-                    addToStack(part, station, 'center');
                     queueTransfer(part, station, at);
-                } else {
-                    sendDownstream(part, outgoing, at);
+                } else if (!tryCallAgv(part, station, 'before-exit', at)) {
+                    sendDownstream(part, outgoing, at, station);
                 }
             } else {
-                addToStack(part, station, 'center');
+                tryCallAgv(part, station, 'before-exit', at);
             }
         };
         const startAssembly = (station, state, batch, unitNumber, at) => {
@@ -601,49 +665,94 @@ export function createInputSimulation(random = Math.random) {
         }
         for (const part of workpieces) if (part.status === 'moving') scheduleArrival(part);
 
+        const enterComponent = (part, destination, at) => {
+            part.arrivedAt = at / 1000;
+            part.status = 'stacked';
+            addToStack(part, destination, 'center');
+            if (destination.type === 'systemInput') {
+                releaseInputPart(part, destination, at);
+                return;
+            }
+            if (tryCallAgv(part, destination, 'after-entry', at)) return;
+            if (destination.type === 'buffer') {
+                const minimumStay = Math.round(getBufferProperty(destination, 'minimumStayTime') * 1000);
+                queueTransfer(part, destination, at + minimumStay);
+            } else if (destination.type === 'disassemblyWorkstation') {
+                let disassembly = disassemblyStations.get(destination.id);
+                if (!disassembly) {
+                    disassembly = {waiting: [], activeJobs: new Set(), count: 0};
+                    disassemblyStations.set(destination.id, disassembly);
+                }
+                disassembly.waiting.push(part);
+                stationDispatches.set(destination.id, destination);
+            } else if (destination.type === 'assemblyWorkstation') {
+                let assembly = assemblyStations.get(destination.id);
+                if (!assembly) {
+                    assembly = {waiting: [], activeJobs: new Map(), count: 0};
+                    assemblyStations.set(destination.id, assembly);
+                }
+                assembly.waiting.push(part);
+                stationDispatches.set(destination.id, destination);
+            } else if (destination.type === 'workstation' || destination.type === 'parallelWorkstation') {
+                part.status = 'waiting';
+                delete part.equipmentId;
+                const device = workstations.get(destination.id);
+                device.queue.push(part);
+                for (const slot of device.equipment.values()) startNext(destination, device, slot, at);
+            } else if (destination.type === 'systemOutput') {
+                part.status = 'completed';
+            }
+        };
+        const loadAgv = (part, vehicle, at) => {
+            if (!workpieces.includes(part)) return false;
+            const queue = pendingTransfers.get(part.attachedComponentId);
+            const transferIndex = queue?.findIndex(entry => entry.part === part) ?? -1;
+            if (transferIndex >= 0) {
+                queue.splice(transferIndex, 1);
+                if (queue.length) scheduleTransfer(part.attachedComponentId, Math.max(queue[0].readyAt, at));
+                else pendingTransfers.delete(part.attachedComponentId);
+            }
+            const record = part.processingHistory?.at(-1);
+            if (record?.stationId === part.attachedComponentId && record.status === 'completed') {
+                record.departedAt = at / 1000;
+            }
+            freeBuffer(part.agvBufferId, at);
+            delete part.agvBufferId;
+            leaveStack(part);
+            part.width = part.actualLength;
+            part.height = part.actualWidth;
+            part.status = 'on-agv';
+            part.attachedComponentId = vehicle.id;
+            return true;
+        };
+        const unloadAgv = (part, rule, at) => {
+            const destination = byId.get(rule.destinationId);
+            if (!destination) {
+                const index = workpieces.indexOf(part);
+                if (index !== -1) workpieces.splice(index, 1);
+                return false;
+            }
+            delete part.agvReserved;
+            enterComponent(part, destination, at);
+            return true;
+        };
+
         while (events.length) {
-            const {kind, at, part, route, station, state, equipment, job, ownerId} = events.pop();
-            if (kind !== 'station-dispatch' && kind !== 'transfer-ready') changed = true;
+            const {kind, at, part, route, station, state, equipment, job, ownerId, agvJob} = events.pop();
+            if (kind !== 'station-dispatch' && kind !== 'transfer-ready' && kind !== 'agv-dispatch') changed = true;
             if (kind === 'arrival') {
                 const destination = route.to;
                 part.distanceTravelled = route.length;
                 part.lastMotionAt = at;
-                part.arrivedAt = at / 1000;
-                addToStack(part, destination, 'center');
-                if (destination.type === 'buffer') {
-                    const minimumStay = Math.round(getBufferProperty(destination, 'minimumStayTime') * 1000);
-                    queueTransfer(part, destination, at + minimumStay);
-                } else if (destination.type === 'disassemblyWorkstation') {
-                    part.status = 'stacked';
-                    let disassembly = disassemblyStations.get(destination.id);
-                    if (!disassembly) {
-                        disassembly = {waiting: [], activeJobs: new Set(), count: 0};
-                        disassemblyStations.set(destination.id, disassembly);
-                    }
-                    disassembly.waiting.push(part);
-                    stationDispatches.set(destination.id, destination);
-                } else if (destination.type === 'assemblyWorkstation') {
-                    part.status = 'stacked';
-                    let assembly = assemblyStations.get(destination.id);
-                    if (!assembly) {
-                        assembly = {waiting: [], activeJobs: new Map(), count: 0};
-                        assemblyStations.set(destination.id, assembly);
-                    }
-                    assembly.waiting.push(part);
-                    stationDispatches.set(destination.id, destination);
-                } else if (destination.type === 'workstation' || destination.type === 'parallelWorkstation') {
-                    part.status = 'waiting';
-                    delete part.equipmentId;
-                    const device = workstations.get(destination.id);
-                    device.queue.push(part);
-                    for (const slot of device.equipment.values()) startNext(destination, device, slot, at);
-                } else {
-                    part.status = destination.type === 'systemOutput' ? 'completed' :
-                        (outboundRoutes.has(destination.id) ? 'waiting' : 'stacked');
-                }
+                if (!tryCallAgv(part, destination, 'before-entry', at)) enterComponent(part, destination, at);
             } else if (kind === 'input-transfer') {
                 addToStack(part, station, 'left');
-                queueTransfer(part, station, at);
+                releaseInputPart(part, station, at);
+            } else if (kind === 'agv-stage') {
+                agv.finishStage(agvJob, at, schedule, loadAgv, unloadAgv, freeBuffer);
+                if (agvJob.vehicle.phase === 'idle') dispatchAgvs(at);
+            } else if (kind === 'agv-dispatch') {
+                dispatchAgvs(at);
             } else if (kind === 'transfer-ready') {
                 transferDispatches.add(ownerId);
             } else if (kind === 'station-dispatch') {
@@ -685,9 +794,11 @@ export function createInputSimulation(random = Math.random) {
                 const outgoing = outboundRoutes.get(station.id);
                 if (outgoing?.to.type === 'buffer') {
                     queueTransfer(part, station, at, equipment.activeRecord);
+                } else if (tryCallAgv(part, station, 'before-exit', at)) {
+                    // 装载结束时再记录工件的实际离开时间。
                 } else if (outgoing) {
                     equipment.activeRecord.departedAt = at / 1000;
-                    sendDownstream(part, outgoing, at);
+                    sendDownstream(part, outgoing, at, station);
                 } else {
                     part.status = 'stacked';
                 }
@@ -719,6 +830,14 @@ export function createInputSimulation(random = Math.random) {
             part.distanceTravelled += distance;
             part.lastMotionAt = timeMilliseconds;
         }
+        changed = agv.advancePosition(timeMilliseconds) || changed;
+        const vehiclesById = new Map(agv.vehicles.map(vehicle => [vehicle.id, vehicle]));
+        for (const part of workpieces) {
+            if (part.status !== 'on-agv') continue;
+            const vehicle = vehiclesById.get(part.attachedComponentId);
+            part.angle = vehicle.angle;
+            changed = updatePosition(part, vehicle.x, vehicle.y) || changed;
+        }
         lastAdvancedAt = timeMilliseconds;
         return syncAttachments(components) || changed;
     }
@@ -733,7 +852,7 @@ export function createInputSimulation(random = Math.random) {
             })));
     }
 
-    return {workpieces, advanceTo, syncAttachments, isComplete, reset, getEquipmentStates};
+    return {workpieces, agvs: agv.vehicles, advanceTo, syncAttachments, isComplete, reset, getEquipmentStates};
 }
 
 // 最小堆保证事件按时间执行；同一时刻按入队顺序执行，保持先到先服务。

@@ -3,16 +3,15 @@ import { onBeforeUnmount, onMounted, ref } from 'vue'
 import Background from './components/Background.vue'
 import TopBar from './components/TopBar.vue'
 import TopToolbar from './components/TopToolbar.vue'
-import ControlPanel from './components/ControlPanel.vue'
 import WorkspaceLayout from './components/WorkspaceLayout.vue'
 import BottomBar from './components/BottomBar.vue'
-import ShortcutSettings from './components/ShortcutSettings.vue'
+import Dialog from './components/Dialog.vue'
 import { shortcutBindings } from './config/shortcuts.js'
 import { installShortcuts, loadShortcutBindings, saveShortcutBindings } from './utils/shortcuts.js'
 
 // 引用，获取组件实例对象
 const workspaceLayoutRef = ref(null)
-const controlPanelRef = ref(null)
+const toolbarRef = ref(null)
 const simulationStatus = ref('not-started')
 
 // 处理控件变化
@@ -24,7 +23,7 @@ const handleControlChange = (controlInfo) => {
 
 // 放置完成后重置为"选择"控件
 const handlePlacementDone = () => {
-  controlPanelRef.value?.resetToSelect()
+  toolbarRef.value?.resetToSelect()
 }
 
 const undoCanvasEdit = () => workspaceLayoutRef.value?.undoCanvasEdit()
@@ -34,7 +33,7 @@ const shortcutCommands = {
     when: event => workspaceLayoutRef.value?.canSelectAll(event.target) ?? false,
     run: event => workspaceLayoutRef.value?.selectAll(event.target),
   },
-  'repeat-last-tool': () => controlPanelRef.value?.repeatLastTool(),
+  'repeat-last-tool': () => toolbarRef.value?.repeatLastTool(),
   'undo-canvas-edit': undoCanvasEdit,
 }
 const activeShortcutBindings = ref(shortcutBindings)
@@ -76,13 +75,12 @@ const handleMenuAction = (id) => {
 <template>
     <Background>
         <TopBar @menu-action="handleMenuAction"></TopBar>
-        <TopToolbar @undo="undoCanvasEdit"></TopToolbar>
-        <ControlPanel ref="controlPanelRef" @control-change="handleControlChange"></ControlPanel>
+        <TopToolbar ref="toolbarRef" @undo="undoCanvasEdit" @control-change="handleControlChange"/>
         <WorkspaceLayout ref="workspaceLayoutRef" @placement-done="handlePlacementDone"
                          @simulation-status-change="simulationStatus = $event"></WorkspaceLayout>
         <BottomBar :simulation-status="simulationStatus"></BottomBar>
-        <ShortcutSettings v-if="showShortcutSettings" :bindings="activeShortcutBindings" :save-error="shortcutSaveError"
-                          @close="showShortcutSettings = false" @save="saveShortcutSettings"/>
+        <Dialog v-if="showShortcutSettings" dialog-type="shortcut-settings" :bindings="activeShortcutBindings" :save-error="shortcutSaveError"
+                @close="showShortcutSettings = false" @save="saveShortcutSettings"/>
     </Background>
 </template>
 

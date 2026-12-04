@@ -68,9 +68,10 @@ import {
     getComponentFootprint,
     getComponentQuarterTurns
 } from "../utils/stations.js";
-import {getComponentPorts, getComponentPortPosition} from "../utils/componentPorts.js";
-import {AGV_CONFIGURATION_TYPE, DUPLICATE_AGV_CONFIGURATION_MESSAGE, findAgvConfiguration, getAgvParkingGrid} from "../utils/agvConfiguration.js";
-import {getConnectionGeometry} from "../utils/connectionLine.js";
+import {areComponentPortsEnabled, formatAgvEndpointLabel, getAgvEndpointPosition,
+    getComponentPorts, getComponentPortPosition} from "../utils/componentPorts.js";
+import {AGV_CONFIGURATION_TYPE, DUPLICATE_AGV_CONFIGURATION_MESSAGE, findAgvConfiguration, getAgvParkingLayout} from "../utils/agvConfiguration.js";
+import {getConnectionGeometry, getConveyorWidth} from "../utils/connectionLine.js";
 import {clampCanvasOffset, clampCanvasPoint, encloseCanvasBounds, fitsCanvasBounds, getCanvasItemBounds, getCanvasMoveBounds} from "../utils/canvasBoundary.js";
 import {footprintsOverlap, getCollisionFootprint, resolveComponentDrag} from "../utils/componentCollision.js";
 import {
@@ -82,7 +83,8 @@ import {
     tracePathGeometry,
     isPointInPathArea,
     getPathGeometryBounds,
-    getPathBounds
+    getPathBounds,
+    getAgvPathDirection
 } from "../utils/agvPath.js";
 import {
     RECTANGULAR_OBSTACLE_TYPE,
@@ -113,6 +115,7 @@ const props = defineProps({
         type: Array,
         default: () => [],
     },
+    agvs: {type: Array, default: null},
     showCoordinateSystem: {
         type: Boolean,
         default: true,
@@ -277,12 +280,13 @@ const firstPort = ref(null);
 const connectionWaypoints = ref([]);
 const tempLineEnd = ref(null); // 临时连接线终点（鼠标位置）
 const CONNECTION_PORT_GRAB = 8;
+const PORT_MARKER_RADIUS = 4;
 const CONNECTION_HANDLE_SIZE = 8;
 
 // AGV 路径模式状态
 const agvPathMode = ref(false); // 是否处于 AGV 路径绘制模式
-const agvStartNode = ref(null); // AGV 路径的起点站点
-const agvPathPoints = ref([]); // 当前 AGV 路径的所有点（包括起点站点、中间拐点）
+const agvStartEndpoint = ref(null);
+const agvPathPoints = ref([]); // 当前 AGV 路径的起点及中间拐点
 const tempAGVPoint = ref(null); // 临时 AGV 路径点（鼠标位置）
 
 // 图片缓存对象
@@ -484,6 +488,7 @@ const drawGridNow = () => {
     drawGridLines(ctx); // 	画网格线。此时尚未执行下面的 translate，网格函数自己计算线条的屏幕位置。
     ctx.translate(viewOffsetX.value, viewOffsetY.value);    // 移动绘图坐标原点，让世界坐标 (0, 0) 对应到当前视图中的正确像素位置
     drawPlacedComponents(ctx);  // 绘制已经放置的控件、路径和连接线。
+    drawSimulationAgvs(ctx);
     drawWorkpieces(ctx);
     if (props.showCoordinateSystem) drawOriginMarker(ctx);  // 只控制坐标轴绘制，坐标变换与对齐参考仍保留。
     if (showCursor.value) drawCursor(ctx);  // 	需要显示自定义放置光标时才绘制它。
@@ -935,17 +940,20 @@ const drawPlacedComponents = (ctx) => {
         .forEach((line) => drawConnectionLine(ctx, line));
 
     if (connectionLineMode.value && firstPort.value) drawTempConnectionLine(ctx);
-    if (agvPathMode.value && agvStartNode.value && agvPathPoints.value.length > 0) drawTempAGVPath(ctx);
+    if (agvPathMode.value && agvStartEndpoint.value && agvPathPoints.value.length > 0) drawTempAGVPath(ctx);
 
-    // 圆圈画在线体上方，只显示位置，不作为可拖动的对象。
+    // 传送带用圆圈，AGV 用方框。两类点位都以固定屏幕尺寸绘制。
     ctx.save();
     ctx.lineWidth = 2;
     ctx.fillStyle = "#ffffff";
     for (const component of props.placedComponents) {
-        for (const {key, color} of getComponentPorts(component)) {
+        for (const {key, color, group} of getComponentPorts(component)) {
+            if (!areComponentPortsEnabled(component, group)) continue;
             const point = getComponentPortPosition(component, key);
+            const x = toPx(point.x), y = toScreenY(point.y);
             ctx.beginPath();
-            ctx.arc(toPx(point.x), toScreenY(point.y), 4, 0, Math.PI * 2);
+            if (group === 'conveyor') ctx.arc(x, y, PORT_MARKER_RADIUS, 0, Math.PI * 2);
+            else ctx.rect(x - PORT_MARKER_RADIUS, y - PORT_MARKER_RADIUS, PORT_MARKER_RADIUS * 2, PORT_MARKER_RADIUS * 2);
             ctx.fill();
             ctx.strokeStyle = color;
             ctx.stroke();
@@ -988,6 +996,18 @@ function drawAgvVehicle(ctx, x, y, length, width) {
     ctx.fillRect(markX, y + plateWidth * 0.25 - markWidth / 2, markLength, markWidth);
 }
 
+function drawSimulationAgvs(ctx) {
+    for (const vehicle of props.agvs ?? []) {
+        const length = toPx(vehicle.length), width = toPx(vehicle.width);
+        if (Math.min(length, width) < 1) continue;
+        ctx.save();
+        ctx.translate(toPx(vehicle.x), toScreenY(vehicle.y));
+        ctx.rotate(-vehicle.angle * Math.PI / 180);
+        drawAgvVehicle(ctx, 0, 0, length, width);
+        ctx.restore();
+    }
+}
+
 // 按单元格裁掉视口外的车位，避免遍历大型站点的所有车辆。
 function visibleAgvSlots(center, halfView, span, slotSize, count) {
     return [
@@ -997,17 +1017,13 @@ function visibleAgvSlots(center, halfView, span, slotSize, count) {
 }
 
 function drawParkedAgvs(ctx, station, row) {
-    const grid = getAgvParkingGrid(station, row);
-    if (!grid || !Number.isSafeInteger(row.count) || row.count < 1) return;
+    const grid = getAgvParkingLayout(station, row);
+    if (!grid) return;
 
     const length = toPx(grid.vehicleLength), width = toPx(grid.vehicleWidth);
     if (Math.min(length, width) < 1) return;
     const stationLength = toPx(grid.width), stationWidth = toPx(grid.height);
-    const count = Math.min(grid.capacity, row.count);
-    // 优先接近方阵；站点较窄或较浅时按可用行列数调整。
-    const minimumColumns = Math.ceil(count / grid.rows);
-    const columns = Math.max(minimumColumns, Math.min(grid.columns, Math.ceil(Math.sqrt(count))));
-    const rows = Math.ceil(count / columns);
+    const {count, columns, rows} = grid;
     const slotWidth = stationWidth / rows;
 
     const x = toPx(station.x), y = toScreenY(station.y);
@@ -1048,7 +1064,7 @@ const drawNodeComponent = (ctx, component) => {
     const height = toPx(bounds.height);
     ctx.fillStyle = style.fill;
     ctx.fillRect(x, y, width, height);
-    const parkingRow = agvParkingRows.value.get(component.id);
+    const parkingRow = props.agvs == null && agvParkingRows.value.get(component.id);
     if (parkingRow) drawParkedAgvs(ctx, component, parkingRow);
     ctx.strokeStyle = style.color;
     ctx.lineWidth = 1.5;
@@ -1091,120 +1107,97 @@ const drawComponentLabel = (ctx, component) => {
     ctx.fillText(label, centerX, labelY);
 };
 
-// 连接线颜色
-const LINE_COLOR = "#3b82f6"; // 蓝色
-const LINE_COLOR_SELECTED = "#2566fd"; // 选中时的深蓝
-
-// 连接线几何参数
-const LINE_WIDTH = 2; // 线宽
-const LINE_WIDTH_SELECTED = 3; // 选中时线宽
-const ARROW_SLANT = 10; // 箭头斜边长度（箭尖到两个后角的距离）
-const ARROW_HALF_ANGLE = Math.PI / 7; // 箭头张角的一半
-
-// 箭头沿线方向实际占据的长度。注意它不等于斜边长：
-// 斜边与轴线有夹角，投影到轴上是 slant × cos(halfAngle)，约 9.01px 而非 10px。
-// 箭头画在线段中点，用这个长度把三角形沿轴向居中
-const ARROW_AXIAL = ARROW_SLANT * Math.cos(ARROW_HALF_ANGLE);
-
-// 由两点算出一条带箭头的线段的完整几何：
-// start    起点
-// end      终点，线体一直画到这里
-// arrowTip 箭尖位置。箭头画在线段中点并沿轴向居中，因此箭尖落在
-//          中点前方半个箭头长度处，三角形整体正好被中点平分
-// slant    本次实际使用的箭头斜边长（空间不足时等比缩小）
-// length   start 到 end 的可见长度
-// 返回 null 表示两控件贴得太近，没有可见线段
-const computeLineGeometry = (startPoint, endPoint) => {
-    const dx = endPoint.x - startPoint.x;
-    const dy = endPoint.y - startPoint.y;
-    const length = Math.hypot(dx, dy);
-
-    // 长度为 0：两点几乎重合，无可绘制内容
-    if (length < 0.5) return null;
-
-    // 单位方向向量，后续所有沿线偏移都基于它，避免重复三角函数运算
-    const ux = dx / length;
-    const uy = dy / length;
-
-    // 可见长度不足以容纳完整箭头时，把箭头等比缩小到刚好填满整段
-    let slant = ARROW_SLANT;
-    let axial = ARROW_AXIAL;
-    if (axial > length) {
-        const shrink = length / axial;
-        slant = ARROW_SLANT * shrink;
-        axial = length;
-    }
-
-    // 箭头沿轴向居中于线段中点：箭尖前移半个箭头长度，底边则落在中点后方同样距离
-    const midX = startPoint.x + ux * (length / 2);
-    const midY = startPoint.y + uy * (length / 2);
-
-    return {
-        start: startPoint,
-        end: endPoint,
-        arrowTip: {
-            x: midX + ux * (axial / 2),
-            y: midY + uy * (axial / 2),
-        },
-        ux,
-        uy,
-        slant,
-        axial,
-        length,
-    };
-};
-
-// 绘制实心三角箭头。箭尖位置由 geo.arrowTip 给出（线段中点前方半个箭头），
-// 方向由 geo 的单位向量给出，直接旋转 ±halfAngle 得到两个后角，无需再算 atan2
-const drawArrow = (ctx, geo, color) => {
-    const {arrowTip: tip, ux, uy, slant} = geo;
-
-    const cos = Math.cos(ARROW_HALF_ANGLE);
-    const sin = Math.sin(ARROW_HALF_ANGLE);
-
-    // 把 -u 方向分别旋转 +halfAngle 与 -halfAngle，再乘斜边长
-    const leftX = tip.x - slant * (ux * cos - uy * sin);
-    const leftY = tip.y - slant * (uy * cos + ux * sin);
-    const rightX = tip.x - slant * (ux * cos + uy * sin);
-    const rightY = tip.y - slant * (uy * cos - ux * sin);
-
-    ctx.fillStyle = color;
-    ctx.beginPath();
-    ctx.moveTo(tip.x, tip.y);
-    ctx.lineTo(leftX, leftY);
-    ctx.lineTo(rightX, rightY);
-    ctx.closePath();
-    ctx.fill();
-};
+const CONVEYOR_COLOR = "#15803d";
+const CONVEYOR_SELECTED_COLOR = "#166534";
+const CONVEYOR_RUNG_SPACING = 16;
+const CONVEYOR_ARROW_SPACING = CONVEYOR_RUNG_SPACING * 6;
+const CONVEYOR_OUTLINE = 1;
 
 const connectionScreenPoint = (point) => ({x: toPx(point.x), y: toScreenY(point.y)});
 
-const connectionArrow = (segment) => {
-    if (!segment.length) return null;
-    if (segment.type === 'line') return computeLineGeometry(connectionScreenPoint(segment.start), connectionScreenPoint(segment.end));
-    const {x, y, ux, uy} = pointOnPathSegment(segment, 0.5);
-    const half = segment.length / 2;
-    return computeLineGeometry(connectionScreenPoint({x: x - ux * half, y: y - uy * half}),
-        connectionScreenPoint({x: x + ux * half, y: y + uy * half}));
-};
+// 按固定屏幕间距布置标记，跳过整段位于视口外的采样区间。
+function forEachConveyorMark(segments, spacing, offset, padding, visit) {
+    let travelled = 0;
+    for (const segment of segments) {
+        const length = toPx(segment.length);
+        const first = Math.max(0, Math.ceil((travelled - offset) / spacing));
+        const last = Math.ceil((travelled + length - offset) / spacing) - 1;
+        function pointAt(index) {
+            return pointOnPathSegment(segment, (offset + index * spacing - travelled) / length);
+        }
+        function visitRange(begin, end) {
+            if (begin > end) return;
+            const middle = begin + Math.floor((end - begin) / 2);
+            const point = connectionScreenPoint(pointAt(middle));
+            const reach = (end - middle) * spacing + padding;
+            const x = point.x + viewOffsetX.value, y = point.y + viewOffsetY.value;
+            if (x < -reach || x > canvasWidth.value + reach || y < -reach || y > canvasHeight.value + reach) return;
+            if (end - begin < 8) {
+                for (let index = begin; index <= end; index++) visit(pointAt(index));
+                return;
+            }
+            visitRange(begin, middle);
+            visitRange(middle + 1, end);
+        }
+        if (Number.isSafeInteger(last)) visitRange(first, last);
+        travelled += length;
+    }
+}
+
+function drawConveyorSurface(ctx, route, width, selected) {
+    const segments = route.segments.filter(segment => segment.length > 0);
+    if (!segments.length || !Number.isFinite(width)) return;
+    const color = selected ? CONVEYOR_SELECTED_COLOR : CONVEYOR_COLOR;
+    const halfWidth = width / 2;
+    const outline = selected ? 1.5 : CONVEYOR_OUTLINE;
+    ctx.lineJoin = "round";
+    ctx.lineCap = "butt";
+    tracePathGeometry(ctx, segments, ppm.value);
+    ctx.strokeStyle = color;
+    ctx.lineWidth = width + outline * 2;
+    ctx.stroke();
+    ctx.strokeStyle = selected ? "#bbf7d0" : "#f0fdf4";
+    ctx.lineWidth = width;
+    ctx.stroke();
+
+    const crossbar = ({x, y, ux, uy}) => {
+        const point = connectionScreenPoint({x, y});
+        ctx.moveTo(point.x + uy * halfWidth, point.y + ux * halfWidth);
+        ctx.lineTo(point.x - uy * halfWidth, point.y - ux * halfWidth);
+    };
+    ctx.strokeStyle = color;
+    ctx.lineWidth = outline;
+    ctx.beginPath();
+    crossbar(pointOnPathSegment(segments[0], 0));
+    forEachConveyorMark(segments, CONVEYOR_RUNG_SPACING, CONVEYOR_RUNG_SPACING, halfWidth + outline, crossbar);
+    crossbar(pointOnPathSegment(segments.at(-1), 1));
+    ctx.stroke();
+
+    const length = toPx(route.length);
+    const arrowLength = Math.min(10, width, length * 0.8);
+    if (arrowLength < 3) return;
+    const firstArrow = length < CONVEYOR_ARROW_SPACING ? length / 2 : CONVEYOR_ARROW_SPACING / 2 + CONVEYOR_RUNG_SPACING / 2;
+    ctx.fillStyle = color;
+    forEachConveyorMark(segments, CONVEYOR_ARROW_SPACING, firstArrow, arrowLength, ({x, y, ux, uy}) => {
+        const point = connectionScreenPoint({x, y});
+        const half = arrowLength / 2;
+        const side = Math.min(3.5, width * 0.3);
+        ctx.beginPath();
+        ctx.moveTo(point.x + ux * half, point.y - uy * half);
+        ctx.lineTo(point.x - ux * half + uy * side, point.y + uy * half + ux * side);
+        ctx.lineTo(point.x - ux * half - uy * side, point.y + uy * half - ux * side);
+        ctx.closePath();
+        ctx.fill();
+    });
+}
 
 const drawConnectionLine = (ctx, line) => {
     const route = getConnectionGeometry(line, props.placedComponents);
     if (!route) return;
     const selected = isComponentSelected(line.id);
-    const color = selected ? LINE_COLOR_SELECTED : LINE_COLOR;
     ctx.save();
-    ctx.strokeStyle = color;
-    ctx.lineWidth = selected ? LINE_WIDTH_SELECTED : LINE_WIDTH;
-    ctx.lineJoin = 'round';
-    if (route.length > 0) {
-        tracePathGeometry(ctx, route.segments, ppm.value);
-        ctx.stroke();
-        for (const segment of route.segments) {
-            const arrow = connectionArrow(segment);
-            if (arrow) drawArrow(ctx, arrow, color);
-        }
-    }
+    if (!route.enabled) ctx.globalAlpha = 0.35;
+    drawConveyorSurface(ctx, route, Math.max(1, toPx(getConveyorWidth(line))), selected);
     if (selected) {
         const half = CONNECTION_HANDLE_SIZE / 2;
         ctx.fillStyle = '#ffffff';
@@ -1224,8 +1217,8 @@ const drawTempConnectionLine = (ctx) => {
     const start = connectionScreenPoint(getComponentPortPosition(component, key));
     const bounds = getComponentFootprint(component);
     ctx.save();
-    ctx.strokeStyle = LINE_COLOR;
-    ctx.lineWidth = LINE_WIDTH;
+    ctx.strokeStyle = CONVEYOR_COLOR;
+    ctx.lineWidth = 2;
     ctx.strokeRect(toPx(bounds.x) - 1, toScreenY(bounds.y + bounds.height) - 1,
         toPx(bounds.width) + 2, toPx(bounds.height) + 2);
     ctx.beginPath();
@@ -1260,6 +1253,12 @@ const drawAGVPath = (ctx, pathComponent, preview = false) => {
     const width = toPx(getPathWidth(pathComponent));
     ctx.save();
     if (preview) ctx.globalAlpha = 0.6;
+    else if ((pathComponent.fromPort && !areComponentPortsEnabled(
+        props.placedComponents.find(item => item.id === pathComponent.fromId), 'agv')) ||
+        (pathComponent.toPort && !areComponentPortsEnabled(
+            props.placedComponents.find(item => item.id === pathComponent.toId), 'agv'))) {
+        ctx.globalAlpha = 0.35;
+    }
     ctx.lineJoin = "round";
     ctx.lineCap = "butt";
     ctx.setLineDash([]);
@@ -1271,24 +1270,29 @@ const drawAGVPath = (ctx, pathComponent, preview = false) => {
     ctx.lineWidth = width;
     ctx.stroke();
     ctx.fillStyle = "#047857";
+    const direction = getAgvPathDirection(pathComponent);
+    const directions = direction === 'bidirectional' ? [-1, 1] : [direction === 'reverse' ? -1 : 1];
     for (const segment of segments) {
         const lengthPx = toPx(segment.length);
         const arrowLength = Math.min(16, width * 0.9, lengthPx * 0.45);
         if (arrowLength < 2) continue;
         const count = Math.min(150, Math.max(1, Math.floor(lengthPx / 100)));
+        const pairOffset = direction === 'bidirectional' ? arrowLength * 0.6 / lengthPx : 0;
+        const half = arrowLength / 2, side = Math.min(width * 0.3, arrowLength * 0.4);
         for (let i = 0; i < count; i++) {
-            const point = pointOnPathSegment(segment, (i + 0.5) / count);
-            const x = toPx(point.x), y = toScreenY(point.y);
-            if (x + viewOffsetX.value < -20 || x + viewOffsetX.value > canvasWidth.value + 20 ||
-                y + viewOffsetY.value < -20 || y + viewOffsetY.value > canvasHeight.value + 20) continue;
-            const ux = point.ux, uy = -point.uy;
-            const half = arrowLength / 2, side = Math.min(width * 0.3, arrowLength * 0.4);
-            ctx.beginPath();
-            ctx.moveTo(x + ux * half, y + uy * half);
-            ctx.lineTo(x - ux * half - uy * side, y - uy * half + ux * side);
-            ctx.lineTo(x - ux * half + uy * side, y - uy * half - ux * side);
-            ctx.closePath();
-            ctx.fill();
+            for (const sign of directions) {
+                const point = pointOnPathSegment(segment, (i + 0.5) / count + sign * pairOffset);
+                const x = toPx(point.x), y = toScreenY(point.y);
+                if (x + viewOffsetX.value < -20 || x + viewOffsetX.value > canvasWidth.value + 20 ||
+                    y + viewOffsetY.value < -20 || y + viewOffsetY.value > canvasHeight.value + 20) continue;
+                const ux = sign * point.ux, uy = -sign * point.uy;
+                ctx.beginPath();
+                ctx.moveTo(x + ux * half, y + uy * half);
+                ctx.lineTo(x - ux * half - uy * side, y - uy * half + ux * side);
+                ctx.lineTo(x - ux * half + uy * side, y - uy * half - ux * side);
+                ctx.closePath();
+                ctx.fill();
+            }
         }
     }
     if (selected) {
@@ -1344,14 +1348,14 @@ const drawAGVPathLabel = (ctx, pathComponent, midNode) => {
 
 // 绘制过程中预览相同宽度的通道区域和方向。
 const drawTempAGVPath = (ctx) => {
-    if (!agvStartNode.value || !agvPathPoints.value.length) return;
+    if (!agvStartEndpoint.value || !agvPathPoints.value.length) return;
     const nodes = [...agvPathPoints.value];
     if (tempAGVPoint.value) nodes.push(tempAGVPoint.value);
     drawAGVPath(ctx, {nodes, pathWidth: DEFAULT_PATH_WIDTH}, true);
     ctx.save();
     ctx.strokeStyle = AGV_PATH_COLOR;
     ctx.lineWidth = 2;
-    const bounds = getComponentFootprint(agvStartNode.value);
+    const bounds = getComponentFootprint(agvStartEndpoint.value.component);
     ctx.strokeRect(toPx(bounds.x) - 1, toScreenY(bounds.y + bounds.height) - 1,
         toPx(bounds.width) + 2, toPx(bounds.height) + 2);
     ctx.restore();
@@ -1597,7 +1601,7 @@ const hitTestAGVCorner = (x, y) => {
 
     if (!selectedPath || !selectedPath.nodes) return null;
 
-    // 检测拐点（不包括起点和终点站点）。抓取余量是像素，换算成米
+    // 只检测中间拐点。抓取余量是像素，换算成米。
     const grabMeters = toMeters(CORNER_RADIUS + CORNER_GRAB_MARGIN);
     for (let i = 1; i < selectedPath.nodes.length - 1; i++) {
         const node = selectedPath.nodes[i];
@@ -1654,38 +1658,8 @@ const LINE_GRAB_MARGIN = 3;
 
 const hitTestConnectionLine = (line, x, y) => {
     const route = getConnectionGeometry(line, props.placedComponents);
-    const tolerance = toMeters(LINE_WIDTH_SELECTED / 2 + LINE_GRAB_MARGIN);
-    return !!route?.segments.some(segment => {
-        if (!segment.length) return false;
-        if (distanceToPathSegment(segment, x, y) <= tolerance) return true;
-        const arrow = connectionArrow(segment);
-        return arrow && isPointInArrow(toPx(x), toScreenY(y), arrow);
-    });
-};
-
-// 判断点是否落在箭头三角形内（含 LINE_GRAB_MARGIN 的外扩）。
-// 箭头挪到中间后它整体落在线体的判定带附近，这一步多数情况是冗余的；
-// 但箭头比线宽得多，保留它才能保证以后调大箭头时命中区仍然跟着变
-const isPointInArrow = (px, py, geo) => {
-    const {arrowTip: tip, ux, uy, slant} = geo;
-
-    // 沿轴向的投影距离：0 在箭尖，正值朝线体方向
-    const axialDist = (tip.x - px) * ux + (tip.y - py) * uy;
-
-    // 轴向超出箭头范围（含余量）直接排除
-    if (axialDist < -LINE_GRAB_MARGIN || axialDist > geo.axial + LINE_GRAB_MARGIN) {
-        return false;
-    }
-
-    // 垂直于轴的偏移距离
-    const lateralDist = Math.abs(-(tip.y - py) * ux + (tip.x - px) * uy);
-
-    // 三角形在该轴向位置的半宽随距箭尖的距离线性增长
-    const halfWidthHere =
-        Math.max(0, axialDist) * Math.tan(ARROW_HALF_ANGLE) + LINE_GRAB_MARGIN;
-
-    // slant 缩小时（短线）三角形整体变小，半宽同样按比例受 axial 限制
-    return lateralDist <= halfWidthHere && slant > 0;
+    const tolerance = getConveyorWidth(line) / 2 + toMeters(CONVEYOR_OUTLINE + LINE_GRAB_MARGIN);
+    return !!route?.segments.some(segment => segment.length > 0 && distanceToPathSegment(segment, x, y) <= tolerance);
 };
 
 // 按真实直线和圆弧区域命中，同时保留少量屏幕抓取余量。
@@ -1773,7 +1747,8 @@ const commitLabelEdit = () => {
 };
 
 // 创建 AGV 路径对象并通知父组件
-const createAGVPath = (endNode) => {
+const createAGVPath = (end) => {
+    const start = agvStartEndpoint.value;
     // 计算序号
     const index = getNextIndexForType("AGVpath");
 
@@ -1788,23 +1763,23 @@ const createAGVPath = (endNode) => {
         icon: props.activeControl.icon,
         tabId: props.activeControl.tabId,
         index,
-        fromId: agvStartNode.value.id,
-        toId: endNode.id,
-        fromName: getComponentLabel(agvStartNode.value),
-        toName: getComponentLabel(endNode),
+        fromId: start.component.id,
+        toId: end.component.id,
+        ...(start.portKey && {fromPort: start.portKey}),
+        ...(end.portKey && {toPort: end.portKey}),
+        fromName: formatAgvEndpointLabel(getComponentLabel(start.component), start.portKey),
+        toName: formatAgvEndpointLabel(getComponentLabel(end.component), end.portKey),
         pathWidth: DEFAULT_PATH_WIDTH,
-        nodes: [...agvPathPoints.value], // 深拷贝所有路径点（包括起点站点、中间拐点、终点站点）
+        travelDirection: 'forward',
+        nodes: [...agvPathPoints.value, end.point],
         // 每两个点之间是一条线段
-        segments: agvPathPoints.value.slice(1).map(() => ({type: "line", radius: 0})),
-        // 每个拐点的圆角半径（不包括起点和终点站点）
+        segments: agvPathPoints.value.map(() => ({type: "line", radius: 0})),
     };
     if (!fitsCanvasBounds(getCanvasItemBounds(agvPath), props.canvasBoundary)) {
-        agvPathPoints.value.pop();
         emit("add-log", "有限画布：AGV 通道需要留在边界内。");
         return;
     }
     if (hasWallRouteCollision(props.placedComponents, [agvPath])) {
-        agvPathPoints.value.pop();
         emit("add-log", "AGV 路径：通道必须从有足够宽度的围墙出口通过。");
         return;
     }
@@ -1813,7 +1788,7 @@ const createAGVPath = (endNode) => {
     emit("component-placed", agvPath);
 
     // 输出日志
-    const pointCount = agvPathPoints.value.length;
+    const pointCount = agvPath.nodes.length;
     emit(
         "add-log",
         `新建对象，类型：AGVpath，编号：AGV路径${index}，连接：${agvPath.fromName} → ${agvPath.toName}，点数：${pointCount}`
@@ -1840,7 +1815,9 @@ const handleDoubleClick = (e) => {
     }
 
     const component = hitTestComponent(pos.x, pos.y);
-    if (PRODUCTION_COMPONENT_TYPES.has(component?.type)) emit("open-component-properties", component.id);
+    if (PRODUCTION_COMPONENT_TYPES.has(component?.type) || component?.type === AGV_CONFIGURATION_TYPE) {
+        emit("open-component-properties", component.id);
+    }
 };
 
 // 中键按住拖动平移，左键始终用于选择和编辑。
@@ -1883,7 +1860,7 @@ const updateSelectionBox = (position) => {
         if (item.type === "connectionLine") {
             const route = getConnectionGeometry(item, props.placedComponents);
             if (!route?.length) return false;
-            const bounds = getPathGeometryBounds(route.segments);
+            const bounds = getPathGeometryBounds(route.segments, getConveyorWidth(item) / 2);
             return containsPoint(bounds.minX, bounds.minY) && containsPoint(bounds.maxX, bounds.maxY);
         }
         if (item.type === "AGVpath") {
@@ -1991,7 +1968,7 @@ function clearConnectionDraft() {
 }
 
 function clearAGVPathDraft() {
-    agvStartNode.value = null;
+    agvStartEndpoint.value = null;
     agvPathPoints.value = [];
     tempAGVPoint.value = null;
 }
@@ -2004,10 +1981,10 @@ function undoDraftPoint() {
         } else {
             clearConnectionDraft();
         }
-    } else if (agvStartNode.value) {
+    } else if (agvStartEndpoint.value) {
         agvPathPoints.value.pop();
         tempAGVPoint.value = null;
-        if (!agvPathPoints.value.length) agvStartNode.value = null;
+        if (!agvPathPoints.value.length) agvStartEndpoint.value = null;
     } else {
         return false;
     }
@@ -2018,12 +1995,12 @@ function undoDraftPoint() {
 const cancelConnectionDraft = () => {
     if (!firstPort.value) return;
     clearConnectionDraft();
-    emit("add-log", "连接线：已取消当前绘制");
+    emit("add-log", "传送带：已取消当前绘制");
     drawGrid();
 };
 
 const cancelAGVPathDraft = () => {
-    if (!agvStartNode.value) return;
+    if (!agvStartEndpoint.value) return;
     clearAGVPathDraft();
     emit("add-log", "AGV 路径：已取消当前绘制");
     drawGrid();
@@ -2039,7 +2016,7 @@ const findConnectionPort = (position) => {
     let nearest = null;
     let closest = toMeters(CONNECTION_PORT_GRAB);
     for (const component of [...props.placedComponents].reverse()) {
-        if (component.id === first?.component.id) continue;
+        if (component.id === first?.component.id || !areComponentPortsEnabled(component, 'conveyor')) continue;
         for (const key of keys) {
             const point = getComponentPortPosition(component, key);
             if (!point) continue;
@@ -2051,6 +2028,26 @@ const findConnectionPort = (position) => {
     }
     return nearest;
 };
+
+function findAgvEndpoint(position) {
+    let nearest = null;
+    let closest = toMeters(CONNECTION_PORT_GRAB);
+    for (const component of props.placedComponents) {
+        if (!areComponentPortsEnabled(component, 'agv')) continue;
+        for (const {key, group} of getComponentPorts(component)) {
+            if (group !== 'agv') continue;
+            const point = getAgvEndpointPosition(component, key);
+            const distance = Math.hypot(position.x - point.x, position.y - point.y);
+            if (distance > closest || (nearest && distance === closest)) continue;
+            closest = distance;
+            nearest = {component, portKey: key, point};
+        }
+    }
+    if (nearest) return nearest;
+    const station = hitTestComponent(position.x, position.y);
+    if (station?.type !== 'node') return null;
+    return {component: station, portKey: null, point: getAgvEndpointPosition(station)};
+}
 
 const placeConnectionPoint = (position) => {
     const port = findConnectionPort(position);
@@ -2064,14 +2061,14 @@ const placeConnectionPoint = (position) => {
             drawGrid();
         } else {
             const hit = hitTestComponent(position.x, position.y);
-            emit("add-log", hit?.type === 'node' ? "连接线：不能连接站点，请使用 AGV 路径连接站点" : "连接线：请点击组件的上料点或下料点");
+            emit("add-log", hit?.type === 'node' ? "传送带：不能连接站点，请使用 AGV 路径连接站点" : "传送带：请点击组件的传送带上下料点");
         }
         return;
     }
     if (!first) {
         firstPort.value = port;
         tempLineEnd.value = port.point;
-        emit("add-log", "连接线：已选择起点 " + getComponentLabel(port.component));
+        emit("add-log", "传送带：已选择起点 " + getComponentLabel(port.component));
         drawGrid();
         return;
     }
@@ -2083,21 +2080,21 @@ const placeConnectionPoint = (position) => {
     if (!forward) waypoints.reverse();
     const index = getNextIndexForType("connectionLine");
     const line = {
-        id: createComponentId(), type: "connectionLine", name: "连接线", index,
+        id: createComponentId(), type: "connectionLine", name: "传送带", index,
         icon: props.activeControl.icon, tabId: props.activeControl.tabId,
         fromId: from.id, toId: to.id, fromName: getComponentLabel(from), toName: getComponentLabel(to),
         waypoints,
     };
     if (!fitsCanvasBounds(getCanvasItemBounds(line), props.canvasBoundary)) {
-        emit("add-log", "有限画布：连接线拐点需要留在边界内。");
+        emit("add-log", "有限画布：传送带拐点需要留在边界内。");
         return;
     }
     if (hasWallRouteCollision(props.placedComponents, [line])) {
-        emit("add-log", "连接线：请从围墙出口通过。");
+        emit("add-log", "传送带：请从围墙出口通过。");
         return;
     }
     emit("component-placed", line);
-    emit("add-log", '新建对象，类型：connectionLine，编号：连接线' + index + '，连接：' + line.fromName + ' → ' + line.toName);
+    emit("add-log", '新建对象，类型：connectionLine，编号：' + getComponentLabel(line) + '，连接：' + line.fromName + ' → ' + line.toName);
     clearConnectionDraft();
     emit("placement-done");
     drawGrid();
@@ -2134,53 +2131,37 @@ const handleMouseDown = async (e) => {
         startPan(e);
         return;
     }
-    // AGV 路径模式：点击站点开始绘制，左键添加拐点，点击站点结束
+    // 点击站点或端口开始和结束路径，其余位置添加拐点。
     if (agvPathMode.value) {
         const pos = getCanvasMousePosition(e);
         if (!isInsideCanvas(pos)) return;
-        const hit = hitTestComponent(pos.x, pos.y);
+        const endpoint = findAgvEndpoint(pos);
+        const start = agvStartEndpoint.value;
 
-        // 如果还没有起点站点，必须先点击站点
-        if (!agvStartNode.value) {
-            if (!hit || hit.type !== "node") {
-                emit("add-log", "AGV 路径：请点击起点站点");
+        if (!start) {
+            if (!endpoint) {
+                emit("add-log", "AGV 路径：请点击站点或已启用的 AGV 上下料点");
                 return;
             }
-            if (!fitsCanvasBounds(getCanvasItemBounds({type: 'AGVpath', nodes: [hit]}), props.canvasBoundary)) {
+            if (!fitsCanvasBounds(getCanvasItemBounds({type: 'AGVpath', nodes: [endpoint.point]}), props.canvasBoundary)) {
                 emit("add-log", "有限画布：起点附近没有足够空间放置 AGV 通道。");
                 return;
             }
 
-            // 记录起点站点
-            agvStartNode.value = hit;
-            // 路径点数组的第一个点就是起点站点坐标
-            agvPathPoints.value = [{x: hit.x, y: hit.y}];
-            emit("add-log", `AGV 路径：已选择起点 ${getComponentLabel(hit)}`);
+            agvStartEndpoint.value = endpoint;
+            agvPathPoints.value = [endpoint.point];
+            emit("add-log", `AGV 路径：已选择起点 ${formatAgvEndpointLabel(getComponentLabel(endpoint.component), endpoint.portKey)}`);
             drawGrid();
             return;
         }
 
-        // 已经有起点站点，检查是否点击了站点（终点）
-        if (hit && hit.type === "node") {
-            // 不能连接同一个站点
-            if (hit.id === agvStartNode.value.id && agvPathPoints.value.length === 1) {
-                emit("add-log", "AGV 路径：不能连接同一个站点");
+        if (endpoint) {
+            if (endpoint.component.id === start.component.id && endpoint.portKey === start.portKey &&
+                agvPathPoints.value.length === 1) {
+                emit("add-log", "AGV 路径：起点和终点相同，请添加拐点或选择另一端");
                 return;
             }
-
-            // 添加终点站点坐标到路径点数组
-            agvPathPoints.value.push({x: hit.x, y: hit.y});
-
-            // 至少需要 2 个点（起点站点 + 终点站点）才能形成路径
-            if (agvPathPoints.value.length < 2) {
-                emit("add-log", "AGV 路径：至少需要起点和终点两个站点");
-                clearAGVPathDraft();
-                drawGrid();
-                return;
-            }
-
-            // 创建 AGV 路径
-            createAGVPath(hit);
+            createAGVPath(endpoint);
             return;
         }
 
@@ -2403,7 +2384,7 @@ const handleMouseDown = async (e) => {
         ...(triangleVertices ? {triangleVertices} : {}),
     };
     if (type === RECTANGULAR_WALL_TYPE && hasWallRouteCollision(props.placedComponents, [component])) {
-        emit("add-log", "无法放置：墙体会挡住已有的连接线或 AGV 路径。");
+        emit("add-log", "无法放置：墙体会挡住已有的传送带或 AGV 路径。");
         return;
     }
     emit("component-placed", component);
@@ -2500,11 +2481,11 @@ const handleMouseMove = (e) => {
         return;
     }
 
-    // AGV 路径模式且已选中起点站点：更新临时预览点
-    if (agvPathMode.value && agvStartNode.value) {
-        const station = hitTestComponent(pos.x, pos.y);
-        tempAGVPoint.value = station?.type === "node"
-            ? clampCanvasPoint({x: station.x, y: station.y}, props.canvasBoundary, DEFAULT_PATH_WIDTH / 2)
+    // AGV 路径预览吸附到站点中心或端口坐标。
+    if (agvPathMode.value && agvStartEndpoint.value) {
+        const endpoint = findAgvEndpoint(pos);
+        tempAGVPoint.value = endpoint
+            ? clampCanvasPoint(endpoint.point, props.canvasBoundary, DEFAULT_PATH_WIDTH / 2)
             : snapCanvasPoint(pos, DEFAULT_PATH_WIDTH / 2);
         drawGrid();
         return;
@@ -2749,7 +2730,9 @@ const fitComponentsInView = (components, {maxScale = 100, minExtent = 3, boundar
     components.forEach((component) => {
         if (component.type === "connectionLine") {
             const route = getConnectionGeometry(component, props.placedComponents);
-            if (route) points.push(...route.nodes);
+            const bounds = route?.length ? getPathGeometryBounds(route.segments, getConveyorWidth(component) / 2) : null;
+            if (bounds) points.push({x: bounds.minX, y: bounds.minY}, {x: bounds.maxX, y: bounds.maxY});
+            else if (route) points.push(...route.nodes);
             return;
         }
         if (component.type === "AGVpath") {
@@ -2815,6 +2798,7 @@ const focusComponent = (id) => {
 defineExpose({resetZoom, focusComponent, undoDraftPoint, finishCanvasDrag});
 
 watch(() => props.workpieces, () => drawGrid());
+watch(() => props.agvs, () => drawGrid());
 watch(() => props.showCoordinateSystem, () => drawGrid());
 watch(() => props.canvasBoundary, () => {
     showCursor.value = false;
@@ -2834,7 +2818,18 @@ watch(
             editingText.value = "";
         }
 
-        if (firstPort.value && !props.placedComponents.includes(firstPort.value.component)) clearConnectionDraft();
+        if (firstPort.value && (!props.placedComponents.includes(firstPort.value.component) ||
+            !areComponentPortsEnabled(firstPort.value.component, 'conveyor'))) clearConnectionDraft();
+        const start = agvStartEndpoint.value;
+        if (start) {
+            const component = props.placedComponents.find(item => item.id === start.component.id);
+            const point = getAgvEndpointPosition(component, start.portKey);
+            if (!point || (start.portKey && !areComponentPortsEnabled(component, 'agv'))) clearAGVPathDraft();
+            else {
+                start.component = component;
+                agvPathPoints.value[0] = point;
+            }
+        }
 
         if (canvas.value) {
             drawGrid();
@@ -2853,7 +2848,7 @@ const handleCanvasKeyDown = (e) => {
     }
 
     if (connectionLineMode.value && firstPort.value) cancelConnectionDraft();
-    else if (agvPathMode.value && agvStartNode.value) cancelAGVPathDraft();
+    else if (agvPathMode.value && agvStartEndpoint.value) cancelAGVPathDraft();
     else if (props.activeControl && props.activeControl.type !== "select") emit("placement-done");
 };
 

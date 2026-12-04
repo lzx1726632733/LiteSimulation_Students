@@ -1,5 +1,8 @@
 // 路径由中心线与实际通道宽度定义，所有几何量均以米保存。
 export const DEFAULT_PATH_WIDTH = 1;
+export const AGV_PATH_DIRECTIONS = ['forward', 'reverse', 'bidirectional'];
+export const getAgvPathDirection = path => AGV_PATH_DIRECTIONS.includes(path?.travelDirection)
+    ? path.travelDirection : 'forward';
 const EPS = 1e-9;
 const TAU = Math.PI * 2;
 

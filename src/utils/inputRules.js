@@ -1,6 +1,7 @@
 export const PART_COLORS = ['#ef4444', '#f97316', '#eab308', '#22c55e', '#06b6d4', '#3b82f6', '#a855f7'];
 export const INPUT_ENTITY_TYPES = ['Workpiece', 'Pallet', 'Vehicle'];
 export const DEFAULT_INPUT_ENTITY_TYPE = INPUT_ENTITY_TYPES[0];
+const INPUT_RULE_MODES = ['default', 'order-form', 'data-input', 'custom-method'];
 export const INPUT_RULE_DEFAULT_DIMENSIONS = {length: 500, width: 400};
 
 export function getInputType(input) {
@@ -15,6 +16,7 @@ export function getInputRuleCategory(rule) {
 // 时间统一使用仿真开始后的秒数。
 export const INPUT_PROPERTY_DEFAULTS = {
     inputType: DEFAULT_INPUT_ENTITY_TYPE,
+    inputRuleMode: INPUT_RULE_MODES[0],
     generationInterval: 60,
     firstGenerationTime: 0,
     maxOutputCount: 100,
@@ -32,6 +34,7 @@ export function getDefaultWorkpieceDimensions(input) {
 
 export function isValidInputProperty(field, value) {
     if (field === 'inputType') return INPUT_ENTITY_TYPES.includes(value);
+    if (field === 'inputRuleMode') return INPUT_RULE_MODES.includes(value);
     if (field === 'workpieceDisplayMode') return value === 'recommended' || value === 'actual';
     if (field === 'generationInterval') return Number.isFinite(value) && value > 0 && Number.isSafeInteger(Math.round(value * 1000));
     if (field === 'inputCloseEnabled') return typeof value === 'boolean';

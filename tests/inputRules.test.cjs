@@ -74,13 +74,15 @@ function createDialog(savedRows = []) {
     const context = {
         ...vue, ...rules,
         defineProps: () => props,
+        defineOptions() {},
+        useId: () => 'input-rule-dialog',
         defineEmits: () => (type, payload) => events.push({type, payload}),
         onMounted() {}, onBeforeUnmount() {},
         getComponentLabel: () => '输入1', systemInputIcon: '', dialogIcon: '',
         window: {innerWidth: 1440, innerHeight: 900},
     };
-    const state = scope.run(() => vm.runInNewContext(descriptor.scriptSetup.content.replace(/^import .*;\r?$/gm, '') +
-        '\n;({rows, columns, selectedRow, validationMessage, addRow, deleteRow, clearRows, saveDialog, openColorPicker})', context));
+    const state = scope.run(() => vm.runInNewContext(descriptor.script.content + descriptor.scriptSetup.content.replace(/^import .*;\r?$/gm, '') +
+        '\n;({rows, columns, selectedRow, validationMessage, addRow, deleteRow, clearRows, saveDialog, openColorPicker, dialogTitle, activeDialogIcon})', context));
     return {state, events, props, dispose: () => scope.stop()};
 }
 
@@ -151,6 +153,8 @@ test('invalid drafts cannot save and changing the item reloads its own draft', a
 test('dialog template compiles and color action opens the native picker', () => {
     assert.deepEqual(compileTemplate({source: descriptor.template.content, filename, id: 'dialog-test'}).errors, []);
     const {state, dispose} = createDialog();
+    assert.match(state.dialogTitle.value, /^输入1/);
+    assert.equal(state.activeDialogIcon.value, '');
     let opened = false;
     state.openColorPicker({currentTarget: {showPicker: () => { opened = true; }}});
     assert.equal(opened, true);

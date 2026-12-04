@@ -1,14 +1,26 @@
 import {getComponentBounds, getStationType} from './stations.js';
 
 export const AGV_CONFIGURATION_TYPE = 'AGVconfiguration';
+export const DEFAULT_AGV_TYPE = 'AGV';
 export const DEFAULT_AGV_DIMENSIONS = {length: 900, width: 700};
 export const DEFAULT_AGV_SPEED = 1;
+export const AGV_FLEET_NUMERIC_COLUMNS = [
+    {key: 'length', label: 'AGV长', unit: 'mm'},
+    {key: 'width', label: 'AGV宽', unit: 'mm'},
+    {key: 'emptySpeed', label: 'AGV空载速度', unit: 'm/s'},
+    {key: 'loadedSpeed', label: 'AGV负载速度', unit: 'm/s'},
+];
 export const DUPLICATE_AGV_CONFIGURATION_MESSAGE = '无法放置：画布中只能有一个 AGV 配置组件。';
 
 export const findAgvConfiguration = components => components.find(item => item.type === AGV_CONFIGURATION_TYPE);
 
 const isParkingStation = item => item?.type === 'node' && getStationType(item).value === 'parking';
 export const getAgvParkingStations = components => components.filter(isParkingStation);
+
+export function getAgvType(row) {
+    const type = row.agvType ?? DEFAULT_AGV_TYPE;
+    return typeof type === 'string' ? type.trim() : '';
+}
 
 export function getAgvDimensions(row = {}) {
     const {length = DEFAULT_AGV_DIMENSIONS.length, width = DEFAULT_AGV_DIMENSIONS.width} = row;
@@ -34,6 +46,14 @@ export function getAgvParkingCapacity(station, row) {
     return getAgvParkingGrid(station, row)?.capacity ?? 0;
 }
 
+export function getAgvParkingLayout(station, row) {
+    const grid = getAgvParkingGrid(station, row);
+    if (!grid || !Number.isSafeInteger(row.count) || row.count < 1) return null;
+    const count = Math.min(grid.capacity, row.count);
+    const columns = Math.max(Math.ceil(count / grid.rows), Math.min(grid.columns, Math.ceil(Math.sqrt(count))));
+    return {...grid, count, columns, rows: Math.ceil(count / columns)};
+}
+
 export const isValidAgvRange = value => value === null || (Number.isFinite(value) && value >= 0);
 
 export function parseAgvRange(text) {
@@ -51,6 +71,7 @@ export function getAgvRowsError(rows, components) {
         const prefix = `第 ${index + 1} 行`;
         const station = stations.get(row?.stationId);
         if (!station) return `${prefix}请选择一个有效的停靠站点。`;
+        if (!getAgvType(row)) return `${prefix}请填写 AGV 类型。`;
         if (used.has(row.stationId)) return `${prefix}的停靠站点已被选用。`;
         used.add(row.stationId);
         const {length, width} = getAgvDimensions(row);

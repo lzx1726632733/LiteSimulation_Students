@@ -11,7 +11,7 @@ const source = fs.readFileSync(filename, 'utf8');
 const { descriptor } = parse(source, { filename });
 const agvGeometry = vm.runInNewContext(fs.readFileSync(
   path.resolve(__dirname, '../src/utils/agvPath.js'), 'utf8',
-).replace(/export const /g, 'const ') + '\n;({ DEFAULT_PATH_WIDTH, getPathWidth, getPathParameters, buildPathGeometry, pointOnPathSegment, tracePathGeometry, isPointInPathArea, getPathBounds, getPathGeometryBounds, distanceToPathSegment, angleOnArc })');
+).replace(/export const /g, 'const ') + '\n;({ DEFAULT_PATH_WIDTH, AGV_PATH_DIRECTIONS, getAgvPathDirection, getPathWidth, getPathParameters, buildPathGeometry, pointOnPathSegment, tracePathGeometry, isPointInPathArea, getPathBounds, getPathGeometryBounds, distanceToPathSegment, angleOnArc })');
 const triangle = vm.runInNewContext(fs.readFileSync(
   path.resolve(__dirname, '../src/utils/triangleObstacle.js'), 'utf8',
 ).replace(/export (const|function) /g, '$1 ') +
@@ -31,7 +31,7 @@ const stations = vm.runInNewContext(fs.readFileSync(
 const agvConfiguration = vm.runInNewContext(fs.readFileSync(
   path.resolve(__dirname, '../src/utils/agvConfiguration.js'), 'utf8',
 ).replace(/^import .*;\r?$/gm, '').replace(/export (const|function) /g, '$1 ') +
-  '\n;({AGV_CONFIGURATION_TYPE,DEFAULT_AGV_DIMENSIONS,DEFAULT_AGV_SPEED,DUPLICATE_AGV_CONFIGURATION_MESSAGE,findAgvConfiguration,getAgvDimensions,getAgvParkingStations,getAgvParkingGrid,getAgvParkingCapacity,isValidAgvRange,parseAgvRange,getAgvRowsError})', stations);
+  '\n;({AGV_CONFIGURATION_TYPE,AGV_FLEET_NUMERIC_COLUMNS,DEFAULT_AGV_TYPE,DEFAULT_AGV_DIMENSIONS,DEFAULT_AGV_SPEED,DUPLICATE_AGV_CONFIGURATION_MESSAGE,findAgvConfiguration,getAgvType,getAgvDimensions,getAgvParkingStations,getAgvParkingGrid,getAgvParkingCapacity,getAgvParkingLayout,isValidAgvRange,parseAgvRange,getAgvRowsError})', stations);
 const canvasBoundaryUtils = vm.runInNewContext(fs.readFileSync(
   path.resolve(__dirname, '../src/utils/canvasBoundary.js'), 'utf8',
 ).replace(/^import .*;\r?$/gm, '').replace(/export function /g, 'function ') +
@@ -44,9 +44,14 @@ const componentCollision = vm.runInNewContext(fs.readFileSync(
 {...stations, ...triangle, ...componentAppearance, ...rectangularWall});
 const componentPorts = vm.runInNewContext(fs.readFileSync(
   path.resolve(__dirname, '../src/utils/componentPorts.js'), 'utf8',
-).replace(/^import .*;\r?$/gm, '').replace(/export function /g, 'function ') +
-  '\n;({getComponentPorts,getComponentPortOffset,getComponentPortPosition,isValidComponentPortOffset,setComponentPortOffset,getLocalComponentPorts,fitComponentPorts})',
+).replace(/^import .*;\r?$/gm, '').replace(/export (const|function) /g, '$1 ') +
+  '\n;({COMPONENT_PORT_COLORS,areComponentPortsEnabled,setComponentPortsEnabled,getComponentPorts,getComponentPortOffset,getComponentPortPosition,isValidComponentPortOffset,setComponentPortOffset,getLocalComponentPorts,fitComponentPorts,getAgvEndpointPosition,formatAgvEndpointLabel})',
 {...stations, ...componentAppearance});
+const agvNetwork = vm.runInNewContext(fs.readFileSync(
+  path.resolve(__dirname, '../src/utils/agvNetwork.js'), 'utf8',
+).replace(/^import .*;\r?$/gm, '').replace(/export function /g, 'function ') +
+  '\n;({getAgvEndpointId,getAgvNetwork,getShortestAgvRoutes,getShortestAgvPath,getAgvRouteSegments,getCustomAgvRouteLength,getCustomAgvRoutesError,parseAgvRouteSequence})',
+{...agvGeometry, ...componentPorts});
 const alignBounds = vm.runInNewContext(fs.readFileSync(
   path.resolve(__dirname, '../src/utils/alignment.js'), 'utf8',
 ).replace('export const alignBounds', 'const alignBounds') + '\n;alignBounds');
@@ -54,6 +59,10 @@ const inputRules = vm.runInNewContext(fs.readFileSync(
   path.resolve(__dirname, '../src/utils/inputRules.js'), 'utf8',
 ).replace(/export (const|function) /g, '$1 ') +
   '\n;({INPUT_ENTITY_TYPES,getInputType,getInputRuleCategory,INPUT_PROPERTY_DEFAULTS,INPUT_RULE_DEFAULT_DIMENSIONS,isValidInputProperty,parseGenerationInterval,formatGenerationInterval,getInputRuleValidationMessage,sampleInputRule,getDefaultWorkpieceDimensions})');
+const agvCall = vm.runInNewContext(fs.readFileSync(
+  path.resolve(__dirname, '../src/utils/agvCall.js'), 'utf8',
+).replace(/^import .*;\r?$/gm, '').replace(/export (const|function) /g, '$1 ') +
+  '\n;({AGV_CALL_TIMINGS,getAgvCallDraft,getAgvCallOptions,readAgvCallDraft})', {...componentAppearance, ...inputRules, ...componentPorts});
 const workstationProperties = vm.runInNewContext(fs.readFileSync(
   path.resolve(__dirname, '../src/utils/workstationProperties.js'), 'utf8',
 ).replace(/export (const|function) /g, '$1 ') +
@@ -69,18 +78,30 @@ const disassemblyRecipes = vm.runInNewContext(fs.readFileSync(
 const bufferProperties = vm.runInNewContext(fs.readFileSync(
   path.resolve(__dirname, '../src/utils/bufferProperties.js'), 'utf8',
 ).replace(/export (const|function) /g, '$1 ') + '\n;({BUFFER_PROPERTY_DEFAULTS,isValidBufferProperty,getBufferProperty})');
+const agvTraffic = vm.runInNewContext(fs.readFileSync(
+  path.resolve(__dirname, '../src/utils/agvTraffic.js'), 'utf8',
+).replace(/^import .*;\r?$/gm, '').replace(/export function /g, 'function ') +
+    '\n;({getAgvFootprint,getAgvDepartureTime,getAgvParkingApproaches,getAgvParkingPaths,getAgvRoadOutsideParking,getAgvTravelRoute,getAgvTravelWindows})',
+  {...agvGeometry, ...componentCollision});
+const createAgvSimulation = vm.runInNewContext(fs.readFileSync(
+  path.resolve(__dirname, '../src/utils/agvSimulation.js'), 'utf8',
+).replace(/^import .*;\r?$/gm, '').replace('export function ', 'function ') + '\n;createAgvSimulation', {
+  ...agvConfiguration, ...agvNetwork, ...agvTraffic, ...stations,
+  getPointOnConnection: (...args) => connectionGeometry.getPointOnConnection(...args),
+});
 const createInputSimulation = vm.runInNewContext(fs.readFileSync(
   path.resolve(__dirname, '../src/utils/inputSimulation.js'), 'utf8',
 ).replace(/^import .*;\r?$/gm, '').replace('export function ', 'function ') + '\n;createInputSimulation', {
   ...inputRules, ...workstationProperties, ...assemblyRecipes, ...disassemblyRecipes, ...bufferProperties,
   ...componentAppearance, ...stations, getComponentLabel: item => `${item.name}${item.index}`,
+  createAgvSimulation,
   getConnectionGeometry: (...args) => connectionGeometry.getConnectionGeometry(...args),
   getPointOnConnection: (...args) => connectionGeometry.getPointOnConnection(...args), DEFAULT_WORKPIECE_SPEED: 1,
 });
 const connectionGeometry = vm.runInNewContext(fs.readFileSync(
   path.resolve(__dirname, '../src/utils/connectionLine.js'), 'utf8',
 ).replace(/^import .*;\r?$/gm, '').replace(/export (const|function) /g, '$1 ') +
-  '\n;({DEFAULT_WORKPIECE_SPEED,getConnectionGeometry,getEditableRouteGeometry,getPointOnConnection,getConnectionSegmentMove})', {...stations, ...componentAppearance, ...componentPorts, ...agvGeometry});
+  '\n;({DEFAULT_WORKPIECE_SPEED,getConveyorWidth,getConnectionGeometry,getEditableRouteGeometry,getPointOnConnection,getConnectionSegmentMove})', {...stations, ...componentAppearance, ...componentPorts, ...agvGeometry});
 const hasWallRouteCollision = vm.runInNewContext(fs.readFileSync(
   path.resolve(__dirname, '../src/utils/wallRoutes.js'), 'utf8',
 ).replace(/^import .*;\r?$/gm, '').replace(/export function /g, 'function ') + '\n;hasWallRouteCollision',
@@ -173,8 +194,8 @@ function createCanvas(items = [], onPlacementDone, handlers = {}) {
     metersPerCell, panning, selectionBox, isComponentSelected, imageCache, handleWheel, resetZoom, focusComponent,
     handleMouseDown, handleMouseMove, handleMouseUp, handleMouseEnter, handleMouseLeave, handleDoubleClick,
     handleCanvasKeyDown, handleCanvasContextMenu, handlePointerCancel, handleWindowBlur, getCanvasMousePosition, undoDraftPoint, finishCanvasDrag,
-    drawGridNow, drawWorkpieces, hitTestWorkpiece, workpieceTooltipAnchor, dragging, draggingCorner, editingId, labelRects, labelEditorStyle,
-    hitTestComponent, hitTestLabel, connectionScreenPoint, hitTestConnectionLine, hitTestAGVPath,
+    drawGridNow, drawWorkpieces, drawSimulationAgvs, drawConnectionLine, hitTestWorkpiece, workpieceTooltipAnchor, dragging, draggingCorner, editingId, labelRects, labelEditorStyle,
+    hitTestComponent, hitTestLabel, connectionScreenPoint, hitTestConnectionLine, hitTestAGVPath, findConnectionPort,
   })`;
   const scope = vue.effectScope();
   const api = scope.run(() => vm.runInNewContext(`${script}\n${exports}`, sandbox, { filename }));
@@ -215,6 +236,27 @@ test('workpieces render their physical bounds, rule color and red border at the 
   }, {get: (target, key) => target[key] ?? (() => {})});
   scene.api.drawWorkpieces(ctx);
   assert.deepEqual(calls, [['fill', '#123456', 40, -80, 80, 20], ['border', '#ff0000', 40, -80, 80, 20]]);
+  scene.dispose();
+});
+
+test('simulation AGVs draw at the route tangent and retain their physical dimensions', () => {
+  const scene = createCanvas();
+  scene.api.ppm.value = 20;
+  const moving = {x: 3, y: 4, length: 0.9, width: 0.7, angle: 90};
+  scene.props.agvs = [moving];
+  const transforms = [];
+  const rectangles = [];
+  const ctx = {
+    save() {}, restore() {},
+    translate(x, y) { transforms.push([x, y]); },
+    rotate(angle) { transforms.push(angle); },
+    fillRect(x, y, width, height) { rectangles.push({width, height}); },
+  };
+  scene.api.drawSimulationAgvs(ctx);
+  assert.deepEqual(transforms, [[60, -80], -Math.PI / 2]);
+  assert.equal(rectangles.length, 8);
+  near(rectangles[4].width, 18);
+  near(rectangles[4].height, 11.2);
   scene.dispose();
 });
 
@@ -409,10 +451,16 @@ test('AGV area rendering scales width, reverses arrow direction and fits the ful
     assert.equal(c.api.hitTestAGVPath(item, 5, 0.95), true);
     assert.equal(c.api.hitTestAGVPath(item, 5, 2), false);
   }
-  item.nodes.reverse();
+  item.travelDirection = 'reverse';
   arrows.length = 0;
   c.api.drawGridNow();
   assert.ok(arrows[0][0].x < arrows[0][1].x);
+  item.travelDirection = 'bidirectional';
+  arrows.length = 0;
+  c.api.drawGridNow();
+  assert.ok(arrows[0][0].x < arrows[0][1].x);
+  assert.ok(arrows[1][0].x > arrows[1][1].x);
+  assert.ok(arrows[0][1].x < arrows[1][1].x, 'the paired arrow bases are separated');
   item.pathWidth = 100;
   c.api.resetZoom();
   const bounds = agvGeometry.getPathBounds(item);
@@ -468,8 +516,8 @@ test('AGV configuration is a singleton and disabled endurance resets to unlimite
   assert.equal(workspace.placedComponents.value.length, 1);
   assert.match(workspace.logs.value.at(-1), /只能有一个 AGV/);
 
-  const panel = loadComponent('PropertyPanel', {
-    defineProps: () => ({selectedItem: config}),
+  const panel = loadComponent('ComponentPropertiesDialog', {
+    defineProps: () => ({item: config}),
     defineEmits: () => (_, value) => workspace.handleUpdateComponentProperties(value),
   }, 'agvRangeText, handleAgvRangeChange');
   const setRange = value => panel.handleAgvRangeChange({target: {value}});
@@ -491,7 +539,7 @@ test('AGV configuration is a singleton and disabled endurance resets to unlimite
 });
 
 test('saved AGV rows draw four-wheel vehicles in separate slots at their station scale and orientation', (t) => {
-  const workspace = loadComponent('WorkspaceLayout', {}, 'placedComponents, openDialog, saveDialog');
+  const workspace = loadComponent('WorkspaceLayout', {}, 'placedComponents, openComponentProperties, stageComponentProperties, applyComponentProperties');
   workspace.placedComponents.value.push(
     {id: 'config', type: 'AGVconfiguration', x: -3, y: -2, width: 1, height: 1},
     {id: 'parking', type: 'node', x: 2, y: 1, width: 3.6, height: 2, quarterTurns: 1},
@@ -511,10 +559,10 @@ test('saved AGV rows draw four-wheel vehicles in separate slots at their station
   canvas.api.drawGridNow();
   assert.equal(plates.length, 0);
 
-  const dialog = {itemId: 'config', dialogType: 'agv-configuration'};
-  workspace.openDialog(dialog);
-  workspace.saveDialog({...dialog, agvRows: [{stationId: 'parking', count: 4,
+  workspace.openComponentProperties('config');
+  workspace.stageComponentProperties({id: 'config', agvRows: [{stationId: 'parking', count: 4,
     length: 1200, width: 800, emptySpeed: 1, loadedSpeed: 1}]});
+  workspace.applyComponentProperties();
   for (const scale of [10, 40]) {
     canvas.api.ppm.value = scale;
     canvas.api.viewOrigin.value = {x: -5, y: 5};
@@ -559,16 +607,16 @@ test('saved AGV rows draw four-wheel vehicles in separate slots at their station
     near((plate.y + plate.height / 2) / canvas.api.ppm.value, 0);
   }
 
-  workspace.openDialog(dialog);
-  workspace.saveDialog({...dialog, agvRows: []});
+  workspace.stageComponentProperties({id: 'config', agvRows: []});
+  workspace.applyComponentProperties();
   plates.length = 0;
   canvas.api.drawGridNow();
   assert.equal(plates.length, 0);
 });
 
-test('AGV rows accept unique parking stations, available capacity and positive speeds', () => {
+test('inline AGV rows accept unique parking stations, available capacity and positive speeds', () => {
   const workspace = loadComponent('WorkspaceLayout', {getComponentLabel: item => item.id},
-    'placedComponents, activeDialog, openDialog, saveDialog, handleUpdateComponentProperties, handleRemoveComponent');
+    'placedComponents, componentPropertiesDraft, openComponentProperties, closeComponentProperties, stageComponentProperties, applyComponentProperties, handleUpdateComponentProperties, handleRemoveComponent');
   workspace.placedComponents.value.push(
     {id: 'config', type: 'AGVconfiguration', agvRows: []},
     {id: 'parking1', type: 'node', stationType: 'parking', x: -8, y: 0},
@@ -577,68 +625,68 @@ test('AGV rows accept unique parking stations, available capacity and positive s
     {id: 'charge', type: 'node', stationType: 'charging', x: 0, y: -8},
   );
   const [config, parking1, parking2] = workspace.placedComponents.value;
-  const dialogType = 'agv-configuration';
   const openEditor = () => {
-    workspace.openDialog({itemId: config.id, dialogType});
-    return loadComponent('Dialog', {
-      defineProps: () => ({item: config, dialogType, placedComponents: workspace.placedComponents.value}),
-      defineEmits: () => (event, payload) => {
-        if (event === 'save') workspace.saveDialog(payload);
-        if (event === 'close') workspace.activeDialog.value = null;
-      },
-      systemInputIcon: '',
-    }, 'agvRows, agvCapacities, availableAgvStations, setAgvStation, addAgvRow, deleteAgvRow, saveAgvRows, agvRowsError, emit');
+    workspace.openComponentProperties(config.id);
+    return loadComponent('ComponentPropertiesDialog', {
+      defineProps: () => ({get item() { return workspace.componentPropertiesDraft.value; },
+        placedComponents: workspace.placedComponents.value}),
+      defineEmits: () => (_, payload) => workspace.stageComponentProperties(payload),
+    }, 'agvRows, capacities, availableStations, setStation, updateRow, addRow, deleteRow');
   };
+  const apply = workspace.applyComponentProperties;
   const editor = openEditor();
-  editor.addAgvRow();
-  assert.match(editor.agvRowsError.value, /停靠站点/);
+  editor.addRow();
+  assert.match(apply().error, /停靠站点/);
+  assert.deepEqual(Array.from(editor.availableStations(0), station => station.id), ['parking1', 'parking2', 'small']);
+  editor.setStation(0, parking1.id);
   const [row] = editor.agvRows.value;
-  assert.deepEqual(Array.from(editor.availableAgvStations(row), station => station.id), ['parking1', 'parking2', 'small']);
-  editor.setAgvStation(row, parking1.id);
-  assert.deepEqual([row.count, row.length, row.width, row.emptySpeed, row.loadedSpeed], [1, 900, 700, 1, 1]);
-  assert.equal(editor.agvCapacities.value[0], 12);
-  row.count = 13;
-  assert.match(editor.agvRowsError.value, /1 至 12/);
-  row.count = 12;
-  row.length = 1500;
-  assert.equal(editor.agvCapacities.value[0], 8);
-  assert.match(editor.agvRowsError.value, /1 至 8/);
-  row.length = 900;
-  row.width = '';
-  assert.match(editor.agvRowsError.value, /长、宽都须大于 0/);
-  row.width = 700;
-  row.loadedSpeed = 0;
-  editor.saveAgvRows();
+  assert.deepEqual([row.agvType, row.count, row.length, row.width, row.emptySpeed, row.loadedSpeed], ['AGV', 1, 900, 700, 1, 1]);
+  editor.updateRow(0, {agvType: '   '});
+  assert.match(apply().error, /AGV 类型/);
+  editor.updateRow(0, {agvType: ' AGV-小型 ', count: 13});
+  assert.equal(editor.capacities.value[0], 12);
+  assert.match(apply().error, /1 至 12/);
+  editor.updateRow(0, {count: 12, length: 1500});
+  assert.equal(editor.capacities.value[0], 8);
+  assert.match(apply().error, /1 至 8/);
+  editor.updateRow(0, {length: 900, width: ''});
+  assert.match(apply().error, /长、宽都须大于 0/);
+  editor.updateRow(0, {width: 700, loadedSpeed: 0});
+  assert.match(apply().error, /速度/);
   assert.equal(config.agvRows.length, 0);
-  row.loadedSpeed = 1.2;
-  editor.addAgvRow();
-  const other = editor.agvRows.value[1];
-  assert.deepEqual(Array.from(editor.availableAgvStations(other), station => station.id), ['parking2', 'small']);
-  editor.setAgvStation(other, parking1.id);
-  assert.match(editor.agvRowsError.value, /已被选用/);
-  editor.setAgvStation(other, parking2.id);
-  assert.equal(editor.agvCapacities.value[1], 4);
-  other.length = 600;
-  other.count = 4;
-  assert.equal(editor.agvCapacities.value[1], 6);
-  editor.saveAgvRows();
-  assert.equal(workspace.activeDialog.value, null);
+  editor.updateRow(0, {loadedSpeed: 1.2});
+  editor.addRow();
+  assert.deepEqual(Array.from(editor.availableStations(1), station => station.id), ['parking2', 'small']);
+  editor.setStation(1, parking1.id);
+  assert.match(apply().error, /已被选用/);
+  editor.setStation(1, parking2.id);
+  assert.equal(editor.capacities.value[1], 4);
+  editor.updateRow(1, {length: 600, count: 4});
+  assert.equal(editor.capacities.value[1], 6);
+  assert.equal(apply().error, undefined);
+  assert.equal(config.agvRows[0].agvType, 'AGV-小型');
   assert.deepEqual(Array.from(config.agvRows, item => [item.stationId, item.count, item.length, item.width]),
     [['parking1', 12, 900, 700], ['parking2', 4, 600, 700]]);
 
   delete config.agvRows[0].length;
   delete config.agvRows[0].width;
+  delete config.agvRows[0].agvType;
+  workspace.closeComponentProperties();
   const editAgain = openEditor();
-  assert.deepEqual([editAgain.agvRows.value[0].length, editAgain.agvRows.value[0].width], [900, 700]);
-  editAgain.setAgvStation(editAgain.agvRows.value[1], 'small');
-  assert.equal(editAgain.agvCapacities.value[1], 2);
-  editAgain.agvRows.value[1].length = 900;
-  assert.equal(editAgain.agvCapacities.value[1], 0);
-  assert.match(editAgain.agvRowsError.value, /放不下/);
-  editAgain.addAgvRow();
-  editAgain.deleteAgvRow();
-  editAgain.emit('close');
+  const draftRow = editAgain.agvRows.value[0];
+  assert.deepEqual([draftRow.agvType, draftRow.length, draftRow.width, draftRow.emptySpeed, draftRow.loadedSpeed],
+    ['AGV', 900, 700, 1, 1.2]);
+  editAgain.setStation(1, 'small');
+  assert.equal(editAgain.capacities.value[1], 2);
+  editAgain.updateRow(1, {length: 900});
+  assert.equal(editAgain.capacities.value[1], 0);
+  assert.match(apply().error, /放不下/);
+  editAgain.addRow();
+  editAgain.deleteRow();
+  assert.equal(editAgain.agvRows.value.length, 2);
+  workspace.closeComponentProperties();
   assert.equal(config.agvRows[1].stationId, parking2.id);
+
   workspace.handleUpdateComponentProperties({id: parking1.id, width: 1});
   assert.equal(parking1.width, undefined, 'shrinking cannot make the configured count exceed capacity');
   workspace.handleUpdateComponentProperties({id: parking2.id, width: 1.2});
@@ -651,8 +699,8 @@ test('AGV rows accept unique parking stations, available capacity and positive s
   assert.equal(config.agvRows.length, 0);
 });
 
-test('AGV properties change width, reverse endpoints, and keep station links working', () => {
-  const workspace = loadComponent('WorkspaceLayout', {}, 'placedComponents, handleUpdateComponentProperties, handleUpdateComponentPosition');
+test('AGV properties set travel direction without changing the original station links', () => {
+  const workspace = loadComponent('WorkspaceLayout', {}, 'placedComponents, handleUpdateComponentProperties, handleUpdateComponentPosition, undoCanvasEdit');
   workspace.placedComponents.value.push(
     { id: 'a', type: 'node', x: 0, y: 0, width: 3, height: 3 },
     { id: 'b', type: 'node', x: 10, y: 10, width: 3, height: 3 },
@@ -668,13 +716,19 @@ test('AGV properties change width, reverse endpoints, and keep station links wor
   properties.handlePathWidthChange(input);
   near(route.pathWidth, 2.35);
   assert.equal(input.target.value, '2.35');
-  workspace.handleUpdateComponentProperties({ id: 'route', reverseDirection: true });
-  assert.equal(route.fromId, 'b'); assert.equal(route.toId, 'a');
-  assert.equal(route.fromName, 'B'); assert.equal(route.toName, 'A');
-  near(route.nodes[0].x, 10); near(route.nodes[2].x, 0);
+  for (const travelDirection of ['reverse', 'forward', 'bidirectional']) {
+    workspace.handleUpdateComponentProperties({id: 'route', travelDirection});
+    assert.equal(route.travelDirection, travelDirection);
+  }
+  assert.equal(route.fromId, 'a'); assert.equal(route.toId, 'b');
+  assert.equal(route.fromName, 'A'); assert.equal(route.toName, 'B');
+  near(route.nodes[0].x, 0); near(route.nodes[2].x, 10);
   near(route.pathWidth, 2.35);
   workspace.handleUpdateComponentPosition({ id: 'a', x: -1, y: -2 });
-  near(route.nodes[2].x, -1); near(route.nodes[2].y, -2);
+  near(route.nodes[0].x, -1); near(route.nodes[0].y, -2);
+  workspace.undoCanvasEdit();
+  workspace.undoCanvasEdit();
+  assert.equal(workspace.placedComponents.value[2].travelDirection, 'forward');
 });
 
 test('AGV path drawing can cancel at a station or undo one draft waypoint', async (t) => {
@@ -725,6 +779,7 @@ test('ordinary connection lines reject stations at both endpoints and still conn
   await c.api.handleMouseDown(c.pointer(19.5, 0));
   const line = c.props.placedComponents.find((item) => item.type === 'connectionLine');
   assert.ok(line);
+  assert.equal(line.name, '传送带');
   assert.equal(line.fromId, 'machine-a'); assert.equal(line.toId, 'machine-b');
   for (const type of ['node', 'rectangularObstacle', 'AGVconfiguration', 'createScript']) {
     const item = {...station, id: type, type};
@@ -737,6 +792,57 @@ test('ordinary connection lines reject stations at both endpoints and still conn
     assert.equal(connectionGeometry.getConnectionGeometry({...line, toId: item.id}, components), null);
   }
   assert.ok(c.events.some((event) => event.type === 'add-log' && event.value.includes('不能连接站点')));
+});
+
+test('conveyors keep rung and arrow spacing in screen pixels while their body scales', (t) => {
+  const line = {id: 'belt', type: 'connectionLine', fromId: 'from', toId: 'to'};
+  const canvas = createCanvas([
+    {id: 'from', type: 'systemInput', x: -3, y: -1.5, width: 3, height: 3},
+    {id: 'to', type: 'systemOutput', x: 24, y: -1.5, width: 3, height: 3},
+    line,
+  ]);
+  t.after(() => canvas.dispose());
+  canvas.api.viewOrigin.value = {x: -5, y: 5};
+  const sample = scale => {
+    const strokes = [], arrows = [];
+    let points = [];
+    const ctx = {
+      save() {}, restore() {}, closePath() {},
+      beginPath() { points = []; },
+      moveTo(x, y) { points.push({x, y}); },
+      lineTo(x, y) { points.push({x, y}); },
+      stroke() { strokes.push({points: [...points], width: this.lineWidth, color: this.strokeStyle}); },
+      fill() { arrows.push({points: [...points], color: this.fillStyle}); },
+    };
+    canvas.api.ppm.value = scale;
+    canvas.api.drawConnectionLine(ctx, line);
+    return {strokes, arrows};
+  };
+  for (const [scale, rungCount, arrowCount] of [[10, 16, 2], [20, 31, 5]]) {
+    const {strokes, arrows} = sample(scale);
+    assert.equal(strokes[0].color, '#15803d');
+    assert.equal(strokes[1].width, scale);
+    assert.equal(strokes[2].points.length / 2, rungCount);
+    near(strokes[2].points[4].x - strokes[2].points[2].x, 16);
+    assert.equal(arrows.length, arrowCount);
+    near(arrows[1].points[0].x - arrows[0].points[0].x, 96);
+  }
+
+  const workspace = loadComponent('WorkspaceLayout', {}, 'placedComponents, handleUpdateComponentProperties');
+  workspace.placedComponents.value = [line];
+  const selectedItem = workspace.placedComponents.value[0];
+  const panel = loadComponent('PropertyPanel', {
+    defineProps: () => ({selectedItem}),
+    defineEmits: () => (_, changes) => workspace.handleUpdateComponentProperties(changes),
+  }, 'conveyorWidth, handleConnectionPropertyChange');
+  assert.equal(panel.conveyorWidth.value, 1);
+  panel.handleConnectionPropertyChange('conveyorWidth', {target: {value: '2.5'}});
+  assert.equal(panel.conveyorWidth.value, 2.5);
+  assert.equal(sample(20).strokes[1].width, 50);
+  assert.equal(canvas.api.hitTestConnectionLine(line, 12, 1.2), true);
+  const invalid = {target: {value: '0'}};
+  panel.handleConnectionPropertyChange('conveyorWidth', invalid);
+  assert.equal(invalid.target.value, '2.5');
 });
 
 test('ordinary connections require a port to finish, can cancel over the port and support reverse drawing', async (t) => {
@@ -801,13 +907,13 @@ test('dragging an ordinary arc selects the line and resets its radius without mo
 
 test('station placement numbers each subtype independently and reuses gaps without reusing IDs', async (t) => {
   const c = createCanvas(); t.after(() => c.dispose());
-  const sequence = ['parking', 'charging', 'junction', 'loading', 'parking', 'charging'];
+  const sequence = ['parking', 'charging', 'junction', 'junction', 'parking', 'charging'];
   for (const [i, stationType] of sequence.entries()) {
     c.props.activeControl = { type: 'node', name: '站点', stationType };
     await vue.nextTick();
     await c.api.handleMouseDown(c.pointer(i * 4, 0, { altKey: true }));
   }
-  assert.deepEqual(c.props.placedComponents.map((item) => item.index), [1, 1, 1, 1, 2, 2]);
+  assert.deepEqual(c.props.placedComponents.map((item) => item.index), [1, 1, 1, 2, 2, 2]);
   const removed = c.props.placedComponents.splice(1, 1)[0];
   const survivors = c.props.placedComponents.map((item) => item.id);
   await c.api.handleMouseDown(c.pointer(25, 0, { altKey: true }));
@@ -854,7 +960,7 @@ test('model tree groups stations by subtype with matching colors, sorted indices
     { id: 'c1', type: 'node', stationType: 'charging', name: '充电站点', index: 1, displayName: '电池区' },
     { id: 'p1', type: 'node', name: '停靠站点', index: 1 },
     { id: 'j1', type: 'node', stationType: 'junction', name: '路径节点', index: 1 },
-    { id: 'l1', type: 'node', stationType: 'loading', name: '装卸站点', index: 1 },
+    { id: 'j2', type: 'node', stationType: 'junction', name: '路径节点', index: 2 },
     buffer(),
   ]);
   const sidebar = loadComponent('ResourceSidebar', {
@@ -862,7 +968,7 @@ test('model tree groups stations by subtype with matching colors, sorted indices
   }, 'treeData, searchQuery, toggleNode, isCollapsed');
   const stationGroup = () => sidebar.treeData.value.find((category) => category.tabId === 'logistics').types.find((group) => group.type === 'node');
   const sections = stationGroup().sections;
-  assert.equal(sections.length, 4);
+  assert.equal(sections.length, 3);
   assert.deepEqual([...sections[0].instances].map((item) => item.id), ['p1', 'p2']);
   sections.forEach((section, i) => {
     assert.equal(section.name, stations.STATION_TYPES[i].label);
@@ -880,9 +986,9 @@ test('model tree groups stations by subtype with matching colors, sorted indices
   sidebar.searchQuery.value = '站点';
   assert.equal(stationGroup().instances.length, 5);
   sidebar.searchQuery.value = '';
-  items[1].stationType = 'loading';
-  assert.equal(stationGroup().sections.length, 3);
-  assert.equal(stationGroup().sections.find((section) => section.stationType === 'loading').instances.length, 2);
+  items[1].stationType = 'junction';
+  assert.equal(stationGroup().sections.length, 2);
+  assert.equal(stationGroup().sections.find((section) => section.stationType === 'junction').instances.length, 3);
   assert.equal(sidebar.treeData.value.find((category) => category.tabId === 'commonControl').total, 1);
 });
 
@@ -915,7 +1021,7 @@ test('all station types render real rectangular bounds and colors at different z
       assert.equal(c.api.hitTestComponent(-6.74, 6.05), null);
     }
   }
-  assert.equal(fills.size, 4);
+  assert.equal(fills.size, 3);
 });
 
 test('station type and dimensions can change while preserving its center, custom name and AGV route', () => {
@@ -1472,7 +1578,7 @@ test('Y-up rendering keeps labels, editing positions and connection hit tests al
 test('double-clicking production components opens their properties and keeps nested editors independent', async (t) => {
   const types = ['systemInput', 'systemOutput', 'workstation', 'parallelWorkstation', 'assemblyWorkstation', 'disassemblyWorkstation', 'buffer'];
   const workspace = loadComponent('WorkspaceLayout', {getComponentLabel: item => item.id},
-    'placedComponents, componentPropertiesItem, openComponentProperties, activeDialog, openDialog, saveDialog, handleRemoveComponent');
+    'placedComponents, componentPropertiesItem, componentPropertiesDraft, openComponentProperties, activeDialog, openComponentPropertyEditor, saveDialog, applyComponentProperties, handleRemoveComponent');
   workspace.placedComponents.value.push(...types.map((type, index) =>
     buffer({id: type, type, name: '组件', x: index * 5 - 1.5, y: -1.5})),
     {id: 'parking', type: 'node', x: 35, y: 0});
@@ -1503,15 +1609,100 @@ test('double-clicking production components opens their properties and keeps nes
   canvas.api.handleDoubleClick(canvas.pointer(0, 0));
   const input = workspace.componentPropertiesItem.value;
   const dialog = {itemId: input.id, dialogType: 'input-rule'};
-  workspace.openDialog(dialog);
+  workspace.openComponentPropertyEditor(dialog);
   assert.equal(workspace.activeDialog.value.dialogType, 'input-rule');
   assert.equal(workspace.componentPropertiesItem.value, input);
+  assert.match(workspace.applyComponentProperties(agvCall.getAgvCallDraft()).error, /子窗口/);
   workspace.saveDialog({...dialog, properties: {inputRuleRows: [{partType: 'A', relativeWeight: 100}]}});
   assert.equal(workspace.activeDialog.value, null);
   assert.equal(workspace.componentPropertiesItem.value, input);
+  assert.equal(input.inputRuleRows, undefined);
+  assert.equal(workspace.componentPropertiesDraft.value.inputRuleRows[0].partType, 'A');
+  assert.ok(workspace.applyComponentProperties(agvCall.getAgvCallDraft()).settings);
   assert.equal(input.inputRuleRows[0].partType, 'A');
   workspace.handleRemoveComponent(input.id);
   assert.equal(workspace.componentPropertiesItem.value, undefined);
+});
+
+test('component property drafts validate AGV rows and save, apply or discard the two tabs together', async () => {
+  const workspace = loadComponent('WorkspaceLayout', {},
+    'placedComponents, componentPropertiesDraft, hasBasicPropertyChanges, openComponentProperties, closeComponentProperties, stageComponentProperties, applyComponentProperties, undoCanvasEdit');
+  workspace.placedComponents.value.push(
+    {id: 'source', type: 'systemInput', generationInterval: 60},
+    {id: 'destination', type: 'systemOutput'},
+    {id: 'machine', type: 'workstation'},
+    {id: 'parking', type: 'node', stationType: 'parking'}, {id: 'path', type: 'AGVpath'},
+  );
+  const [source] = workspace.placedComponents.value;
+  const openEditor = () => {
+    workspace.openComponentProperties(source.id);
+    return loadComponent('ComponentPropertiesDialog', {
+      defineProps: () => ({
+        get item() { return workspace.componentPropertiesDraft.value ?? source; },
+        get hasBasicChanges() { return workspace.hasBasicPropertyChanges.value; },
+        placedComponents: workspace.placedComponents.value,
+        applyDraft: workspace.applyComponentProperties,
+      }),
+      defineEmits: () => event => { if (event === 'close') workspace.closeComponentProperties(); },
+      useId: () => 'component-properties',
+    }, 'activeTab, callDraft, callOptions, callColumns, addCallRow, deleteCallRow, isDirty, saveChanges, saveError, requestClose, exitPrompt, cancelClose, closeWindow');
+  };
+  const dialog = openEditor();
+  assert.deepEqual(Array.from(dialog.callOptions.value.sources, item => item.id), ['source', 'machine']);
+  assert.deepEqual(Array.from(dialog.callOptions.value.destinations, item => item.id), ['destination', 'machine']);
+  assert.deepEqual(Array.from(dialog.callOptions.value.paths, item => item.id), ['path']);
+  assert.deepEqual(Array.from(dialog.callColumns.slice(0, 2), column => column.opposite),
+    ['destinationId', 'sourceId']);
+  workspace.stageComponentProperties({id: 'source', generationInterval: 30, inputRuleMode: 'order-form'});
+  dialog.addCallRow();
+  const [row] = dialog.callDraft.value.rows;
+  assert.deepEqual([row.loadingTime, row.unloadingTime], ['1:0', '1:0']);
+  dialog.saveChanges(false);
+  assert.match(dialog.saveError.value, /AGV 下料点的源对象/);
+  assert.equal(dialog.activeTab.value, 'call-agv');
+  assert.equal(source.generationInterval, 60);
+  Object.assign(row, {sourceId: 'machine', destinationId: 'machine',
+    partType: ' A ', unloadingTime: '30', pathId: 'path'});
+  dialog.saveChanges(false);
+  assert.match(dialog.saveError.value, /源对象和目的对象不能相同/);
+  assert.equal(source.agvCall, undefined);
+  row.sourceId = 'source';
+  row.destinationId = 'destination';
+  dialog.callDraft.value.timing = 'after-exit';
+  dialog.saveChanges(false);
+  assert.equal(dialog.saveError.value, '');
+  assert.deepEqual([source.generationInterval, source.inputRuleMode, source.agvCall.timing], [30, 'order-form', 'after-exit']);
+  assert.deepEqual([source.agvCall.rows[0].loadingTime, source.agvCall.rows[0].unloadingTime], [60, 30]);
+  assert.equal(dialog.callDraft.value.rows[0].unloadingTime, '0:30');
+  assert.equal(dialog.isDirty.value, false);
+  dialog.addCallRow();
+  dialog.deleteCallRow();
+  assert.equal(dialog.isDirty.value, false);
+  dialog.callDraft.value.rows[0].partName = '未保存';
+  workspace.stageComponentProperties({id: 'source', generationInterval: 15});
+  await dialog.requestClose();
+  assert.equal(dialog.exitPrompt.value, true);
+  dialog.cancelClose();
+  assert.equal(dialog.exitPrompt.value, false);
+  assert.equal(dialog.isDirty.value, true);
+  await dialog.requestClose();
+  dialog.closeWindow();
+  assert.equal(workspace.componentPropertiesDraft.value, undefined);
+  assert.equal(source.agvCall.rows[0].partName, '');
+  assert.equal(source.generationInterval, 30);
+
+  const reopened = openEditor();
+  reopened.callDraft.value.rows[0].partName = '装配件 A';
+  await reopened.requestClose();
+  assert.equal(reopened.exitPrompt.value, true);
+  reopened.saveChanges(true);
+  assert.equal(workspace.componentPropertiesDraft.value, undefined);
+  assert.equal(source.agvCall.rows[0].partName, '装配件 A');
+  workspace.undoCanvasEdit();
+  assert.equal(workspace.placedComponents.value[0].agvCall.rows[0].partName, '');
+  workspace.undoCanvasEdit();
+  assert.equal(workspace.placedComponents.value[0].agvCall, undefined);
+  assert.equal(workspace.placedComponents.value[0].generationInterval, 60);
 });
 
 test('the component properties window starts on basic settings and moves focus between tabs with the keyboard', () => {
@@ -1520,7 +1711,7 @@ test('the component properties window starts on basic settings and moves focus b
     defineProps: () => ({item: {type: 'systemOutput'}}), useId: () => 'properties',
     document: {getElementById: id => ({focus: () => focused.push(id)})},
   }, 'tabs, activeTab, moveTabFocus');
-  assert.deepEqual(Array.from(dialog.tabs, tab => tab.label), ['基本属性', '呼叫AGV']);
+  assert.deepEqual(Array.from(dialog.tabs.value, tab => tab.label), ['基本属性', '呼叫AGV']);
   assert.equal(dialog.activeTab.value, 'basic');
   dialog.moveTabFocus({key: 'ArrowRight', preventDefault() {}}, 0);
   assert.equal(dialog.activeTab.value, 'call-agv');
@@ -1529,13 +1720,154 @@ test('the component properties window starts on basic settings and moves focus b
   assert.deepEqual(focused, ['properties-call-agv-tab', 'properties-basic-tab']);
 });
 
+test('AGV paths snap to enabled component ports and keep their endpoints attached through edits', async (t) => {
+  const workspace = loadComponent('WorkspaceLayout', {getComponentLabel: item => item.id},
+    'placedComponents, handleComponentPlaced, handleUpdateComponentPositions, handleUpdateComponentProperties, handleRemoveComponent');
+  workspace.placedComponents.value.push(
+    {id: 'home', type: 'node', stationType: 'parking', x: 0, y: 0, width: 3, height: 3},
+    {id: 'machine', type: 'workstation', x: 8, y: -1, width: 4, height: 2},
+    {id: 'sink', type: 'systemOutput', x: 20, y: -1, width: 4, height: 2, agvPortsEnabled: true},
+  );
+  const components = workspace.placedComponents.value;
+  const [home, machine, sink] = components;
+  const canvas = createCanvas(components, undefined, {'component-placed': workspace.handleComponentPlaced});
+  t.after(() => canvas.dispose());
+  canvas.props.activeControl = {type: 'AGVpath', tabId: 'logistics'};
+  await vue.nextTick();
+  const click = async point => {
+    const event = canvas.pointer(point.x, point.y);
+    await canvas.api.handleMouseDown(event);
+    canvas.api.handleMouseUp(event);
+  };
+  const pickup = () => componentPorts.getComponentPortPosition(machine, 'agvUnloadPoint');
+  const dropoff = () => componentPorts.getComponentPortPosition(sink, 'agvLoadPoint');
+  await click(pickup());
+  assert.equal(components.length, 3);
+  assert.ok(canvas.events.some(event => event.type === 'add-log' && event.value.includes('已启用的 AGV')));
+  workspace.handleUpdateComponentProperties({id: machine.id, portAvailability: {group: 'agv', enabled: true}});
+  await click(home);
+  await click(pickup());
+  await click(pickup());
+  await click({x: 16, y: -4});
+  await click(dropoff());
+
+  const [, , , approach, delivery] = components;
+  assert.deepEqual([approach.fromId, approach.toId, approach.toPort], ['home', 'machine', 'agvUnloadPoint']);
+  assert.deepEqual([delivery.fromId, delivery.fromPort, delivery.toId, delivery.toPort],
+    ['machine', 'agvUnloadPoint', 'sink', 'agvLoadPoint']);
+  assert.deepEqual({...approach.nodes.at(-1)}, {...pickup()});
+  assert.deepEqual({...delivery.nodes.at(-1)}, {...dropoff()});
+  const bend = {...delivery.nodes[1]};
+  workspace.handleUpdateComponentPositions([{id: machine.id, x: 9, y: 0}, {id: sink.id, x: 21, y: 0}]);
+  assert.deepEqual({...delivery.nodes[1]}, {x: bend.x + 1, y: bend.y + 1});
+  workspace.handleUpdateComponentProperties({id: machine.id, rotationDelta: 1});
+  workspace.handleUpdateComponentProperties({id: machine.id, portOffset: {key: 'agvUnloadPoint', point: {x: 0, y: -1}}});
+  assert.deepEqual({...approach.nodes.at(-1)}, {...pickup()});
+  assert.deepEqual({...delivery.nodes[0]}, {...pickup()});
+  assert.deepEqual({...delivery.nodes.at(-1)}, {...dropoff()});
+
+  const network = agvNetwork.getAgvNetwork(components);
+  const routes = agvNetwork.getShortestAgvRoutes(network);
+  const machineLoadId = agvNetwork.getAgvEndpointId(machine.id, 'agvLoadPoint');
+  const machineUnloadId = agvNetwork.getAgvEndpointId(machine.id, 'agvUnloadPoint');
+  const sinkLoadId = agvNetwork.getAgvEndpointId(sink.id, 'agvLoadPoint');
+  assert.equal(agvNetwork.getShortestAgvPath(routes, home.id, machineLoadId), null);
+  assert.deepEqual(Array.from(agvNetwork.getShortestAgvPath(routes, home.id, sinkLoadId)), [approach.id, delivery.id]);
+  workspace.handleUpdateComponentProperties({id: machine.id, portAvailability: {group: 'agv', enabled: false}});
+  assert.ok(components.includes(delivery));
+  assert.equal(agvNetwork.getAgvNetwork(components).outgoing.has(machineUnloadId), false);
+  workspace.handleRemoveComponent(machine.id);
+  assert.ok(workspace.placedComponents.value.every(item => item.type !== 'AGVpath'));
+});
+
+test('the AGV configuration window derives directed routes from geometry and saves only custom rows', (t) => {
+  const workspace = loadComponent('WorkspaceLayout', {},
+    'placedComponents, openComponentProperties, componentPropertiesDraft, stageComponentProperties, applyComponentProperties, openComponentPropertyEditor, saveDialog, handleUpdateComponentProperties');
+  const a = {id: 'a', type: 'node', name: 'A', x: 0, y: 0};
+  const b = {id: 'b', type: 'node', name: 'B', x: 10, y: 10};
+  const c = {id: 'c', type: 'node', name: 'C', x: 20, y: 10};
+  workspace.placedComponents.value.push({id: 'config', type: 'AGVconfiguration', x: -9.5, y: -1.5, width: 3, height: 3},
+    a, b, c,
+    {id: 'ab', type: 'AGVpath', name: '弯道', fromId: 'a', toId: 'b', nodes: [a, {x: 10, y: 0}, b], cornerRadii: [5]},
+    {id: 'bc', type: 'AGVpath', name: '直道', fromId: 'b', toId: 'c', nodes: [b, c]},
+    {id: 'ac', type: 'AGVpath', name: '绕行', fromId: 'a', toId: 'c', nodes: [a, {x: 0, y: 22}, {x: 20, y: 22}, c]});
+  const canvas = createCanvas(workspace.placedComponents.value, undefined, {'open-component-properties': workspace.openComponentProperties});
+  t.after(() => canvas.dispose());
+  canvas.api.handleDoubleClick(canvas.pointer(-8, 0));
+  assert.equal(workspace.componentPropertiesDraft.value.id, 'config');
+  const panel = loadComponent('ComponentPropertiesDialog', {
+    defineProps: () => ({get item() { return workspace.componentPropertiesDraft.value; },
+      placedComponents: workspace.placedComponents.value}),
+    defineEmits: () => (event, payload) => {
+      if (event === 'edit-basic') workspace.stageComponentProperties(payload);
+    },
+    getComponentLabel: item => item.name, useId: () => 'properties',
+  }, 'tabs, activeTab, network, routeRows, routeDetails, selectedKey, routeEditor, editingRoute, openRouteEditor, saveCustomRoute, deleteSelectedRoute');
+  assert.equal(panel.activeTab.value, 'basic');
+  assert.deepEqual(Array.from(panel.tabs.value, tab => tab.label), ['基本属性', 'AGV运行路线', '站点列表', '线段列表']);
+
+  const auto = panel.routeRows.value.find(route => route.name === 'A → C');
+  near(auto.length, 20 + 2.5 * Math.PI);
+  assert.equal(panel.routeRows.value.some(route => route.name === 'C → A'), false);
+  assert.deepEqual(Array.from(panel.network.value.incoming.get('b'), edge => edge.id), ['ab']);
+  assert.deepEqual(Array.from(panel.network.value.outgoing.get('b'), edge => edge.id), ['bc']);
+  panel.selectedKey.value = auto.key;
+  assert.equal(panel.routeDetails.value, 'A → 弯道 → B → 直道 → C');
+  panel.deleteSelectedRoute();
+  assert.equal(panel.routeRows.value.length, 3);
+
+  panel.openRouteEditor();
+  assert.equal(panel.editingRoute.value, true);
+  const editor = loadComponent('Dialog', {
+    defineProps: () => ({dialogType: 'agv-route', routeEditor: panel.routeEditor.value}),
+    defineEmits: () => (event, route) => { if (event === 'save') panel.saveCustomRoute(route); },
+  }, 'routeDraft, routeError, saveCustomRoute');
+  Object.assign(editor.routeDraft, {name: '备选', fromId: 'a', toId: 'c', sequence: 'A → 直道 → C'});
+  editor.saveCustomRoute();
+  assert.match(editor.routeError.value, /连续/);
+  editor.routeDraft.sequence = 'A → 绕行 → C';
+  editor.saveCustomRoute();
+  assert.equal(panel.editingRoute.value, false);
+  const config = workspace.placedComponents.value[0];
+  assert.equal(config.agvCustomRoutes, undefined);
+  assert.equal(panel.routeRows.value.find(route => route.custom).length, 54);
+  assert.equal(panel.routeDetails.value, 'A → 绕行 → C');
+
+  workspace.stageComponentProperties({id: 'config', agvRows: [{stationId: 'a', count: 1, emptySpeed: 1, loadedSpeed: 1}]});
+  assert.equal(config.agvRows, undefined);
+  assert.equal(workspace.applyComponentProperties().error, undefined);
+  assert.deepEqual(Array.from(config.agvCustomRoutes[0].pathIds), ['ac']);
+  assert.equal(config.agvRows[0].stationId, 'a');
+
+  workspace.handleUpdateComponentProperties({id: 'ab', travelDirection: 'bidirectional'});
+  const back = panel.routeRows.value.find(route => route.name === 'B → A');
+  assert.ok(back);
+  near(back.length, 10 + 2.5 * Math.PI);
+  panel.selectedKey.value = back.key;
+  assert.equal(panel.routeDetails.value, 'B → 弯道 → A');
+  const {network, labels} = panel.routeEditor.value;
+  const pathIds = agvNetwork.parseAgvRouteSequence(network, labels, 'b', 'a', 'B → 弯道 → A');
+  assert.deepEqual(Array.from(pathIds), ['ab']);
+  near(agvNetwork.getCustomAgvRouteLength(network, {fromId: 'b', toId: 'a', pathIds}), back.length);
+  workspace.handleUpdateComponentProperties({id: 'ab', travelDirection: 'reverse'});
+  assert.equal(panel.routeRows.value.find(route => !route.custom && route.name === 'A → C').length, 54);
+  panel.selectedKey.value = 'custom:备选';
+  panel.deleteSelectedRoute();
+  assert.equal(panel.routeRows.value.some(route => route.custom), false);
+  workspace.applyComponentProperties();
+  assert.equal(config.agvCustomRoutes.length, 0);
+});
+
 function loadComponent(name, bindings, exposed) {
   const file = path.resolve(__dirname, `../src/components/${name}.vue`);
-  const script = parse(fs.readFileSync(file, 'utf8')).descriptor.scriptSetup.content
+  const {descriptor} = parse(fs.readFileSync(file, 'utf8'));
+  const script = (descriptor.script?.content ?? '') + descriptor.scriptSetup.content
     .replace(/^import[\s\S]*?from\s+['"][^'"]+['"];?\r?$/gm, '');
   return vm.runInNewContext(`${script}\n;({ ${exposed} })`, {
     ...agvGeometry,
+    ...agvNetwork,
     ...agvConfiguration,
+    ...agvCall,
     ...stations,
     ...canvasBoundaryUtils,
     ...componentCollision,
@@ -1546,6 +1878,8 @@ function loadComponent(name, bindings, exposed) {
     ...inputRules, ...workstationProperties, ...assemblyRecipes, ...disassemblyRecipes, ...bufferProperties, ...connectionGeometry,
     createInputSimulation, createBootstrapTooltipDirective: () => ({}),
     ...vue, onMounted() {}, onUnmounted() {}, onBeforeUnmount() {}, defineExpose() {},
+    defineOptions() {}, useId: () => 'test-dialog', window: {innerWidth: 1440, innerHeight: 900},
+    systemInputIcon: '',
     defineEmits: () => () => {}, ...bindings,
   });
 }
@@ -1908,18 +2242,18 @@ test('wall placement and the exit editor update the same model and support undo'
   assert.deepEqual({...stations.getComponentCenter(wall)}, {x: 0, y: 0});
 
   workspace.openDialog({itemId: wall.id, dialogType: 'wall-exits'});
-  const editor = loadComponent('WallExitDialog', {
-    defineProps: () => ({wall, validate: workspace.validateWallExits}),
+  const editor = loadComponent('Dialog', {
+    defineProps: () => ({item: wall, dialogType: 'wall-exits', validateWallExits: workspace.validateWallExits}),
     defineEmits: () => (_, payload) => workspace.saveDialog(payload),
-  }, 'rows, addRow, removeRow, save, validationError');
-  editor.addRow();
-  editor.save();
-  assert.ok(editor.validationError.value);
+  }, 'wallRows, addWallRow, removeWallRow, saveWallExits, wallValidationError');
+  editor.addWallRow();
+  editor.saveWallExits();
+  assert.ok(editor.wallValidationError.value);
   assert.equal(wall.wallExits.length, 1);
-  editor.removeRow();
-  editor.addRow();
-  Object.assign(editor.rows.value[1], {side: 'left', reference: 'top', width: 2, distance: 4});
-  editor.save();
+  editor.removeWallRow();
+  editor.addWallRow();
+  Object.assign(editor.wallRows.value[1], {side: 'left', reference: 'top', width: 2, distance: 4});
+  editor.saveWallExits();
   assert.equal(workspace.activeDialog.value, null);
   assert.equal(wall.wallExits.length, 2);
   workspace.undoCanvasEdit();
@@ -2298,7 +2632,7 @@ test('the back mouse button restores a finished tool and leaves an active drawin
     ...shortcuts, window: target,
     onMounted: callback => { mount = callback; },
     onBeforeUnmount: callback => { unmount = callback; },
-  }, 'workspaceLayoutRef, controlPanelRef, handleControlChange, handlePlacementDone');
+  }, 'workspaceLayoutRef, toolbarRef, handleControlChange, handlePlacementDone');
   const canvas = createCanvas([
     buffer({id: 'a', x: 3, y: -1}),
     buffer({id: 'b', x: 9, y: -1}),
@@ -2306,11 +2640,11 @@ test('the back mouse button restores a finished tool and leaves an active drawin
   ], app.handlePlacementDone);
   t.after(() => canvas.dispose());
   app.workspaceLayoutRef.value = {handleControlChange: control => { canvas.props.activeControl = control; }};
-  const panel = loadComponent('ControlPanel', {
+  const panel = loadComponent('TopToolbar', {
     tabList, menuControls,
     defineEmits: () => (_, control) => app.handleControlChange(control),
   }, 'handleClickControl, handleTabClick, resetToSelect, repeatLastTool, activeKey, activeControlInfo');
-  app.controlPanelRef.value = panel;
+  app.toolbarRef.value = panel;
   mount();
 
   const mouse = (type, button = 3, buttons = type === 'mousedown' ? 8 : 0) => {
@@ -2447,12 +2781,8 @@ test('Ctrl+A selects all model objects or the active console tab according to th
 test('floating windows can move and resize within the viewport and let the editor consume Escape', () => {
   let emittedClose = 0;
   let recording = true;
-  const floating = loadComponent('FloatingDialog', {
-    defaultIcon: '',
-    topDialogLayer: 1049,
-    useId: () => 'floating-title',
-    defineOptions() {},
-    defineProps: () => ({defaultWidth: 480, defaultHeight: 260}),
+  const floating = loadComponent('Dialog', {
+    defineProps: () => ({dialogType: 'component-properties', defaultWidth: 480, defaultHeight: 260}),
     defineEmits: () => (event, nativeEvent) => {
       if (event === 'keydown' && recording) nativeEvent.preventDefault();
       if (event === 'close') emittedClose++;
@@ -2502,8 +2832,8 @@ test('shortcut settings record a draft, rebind on save and load the preference a
       ...shortcuts, window: target,
       onMounted: callback => { mount = callback; },
       onBeforeUnmount: callback => { unmount = callback; },
-    }, 'controlPanelRef, activeShortcutBindings, showShortcutSettings, handleMenuAction, saveShortcutSettings');
-    app.controlPanelRef.value = {repeatLastTool: () => { executions++; }};
+    }, 'toolbarRef, activeShortcutBindings, showShortcutSettings, handleMenuAction, saveShortcutSettings');
+    app.toolbarRef.value = {repeatLastTool: () => { executions++; }};
     mount();
     return {app, unmount};
   };
@@ -2513,8 +2843,8 @@ test('shortcut settings record a draft, rebind on save and load the preference a
   app.handleMenuAction(menuItem.id);
   assert.equal(app.showShortcutSettings.value, true);
   let emitted;
-  const settings = loadComponent('ShortcutSettings', {
-    ...shortcuts, defineProps: () => ({bindings: app.activeShortcutBindings.value}),
+  const settings = loadComponent('Dialog', {
+    ...shortcuts, defineProps: () => ({dialogType: 'shortcut-settings', bindings: app.activeShortcutBindings.value}),
     defineEmits: () => (event) => { emitted = event; },
   }, 'draft, recordingId, toggleRecording, recordKey, recordMouse, restoreDefaults');
   const send = (type, fields) => {
@@ -2572,8 +2902,8 @@ test('input type is saved per input without changing its rule categories', () =>
   workspace.handleComponentPlaced(buffer({id: 'input-1', type: 'systemInput'}));
   workspace.handleComponentPlaced(buffer({id: 'input-2', type: 'systemInput', x: 15}));
   const [first, second] = workspace.placedComponents.value;
-  const panel = loadComponent('PropertyPanel', {
-    defineProps: () => ({selectedItem: first}),
+  const panel = loadComponent('ComponentPropertiesDialog', {
+    defineProps: () => ({item: first}),
     defineEmits: () => (_, update) => workspace.handleUpdateComponentProperties(update),
   }, 'inputProperties, handleInputPropertyChange');
   assert.equal(panel.inputProperties.value.inputType, 'Workpiece');
@@ -2592,8 +2922,8 @@ test('buffer panel stores positive or unlimited capacity and a fixed duration in
     'placedComponents, handleComponentPlaced, handleUpdateComponentProperties');
   workspace.handleComponentPlaced(buffer());
   const item = workspace.placedComponents.value[0];
-  const panel = loadComponent('PropertyPanel', {
-    defineProps: () => ({selectedItem: item}),
+  const panel = loadComponent('ComponentPropertiesDialog', {
+    defineProps: () => ({item: item}),
     defineEmits: () => (_, update) => workspace.handleUpdateComponentProperties(update),
   }, 'bufferCapacity, minimumStayTime, handleBufferPropertyChange');
   assert.equal(panel.bufferCapacity.value, -1);
@@ -2616,8 +2946,8 @@ test('assembly panel adds and edits validated BOM drafts through the shared dial
     'placedComponents, activeDialog, dialogItem, openDialog, saveDialog, handleComponentPlaced, handleUpdateComponentProperties');
   workspace.handleComponentPlaced(buffer({id: 'assembly', type: 'assemblyWorkstation'}));
   const station = workspace.placedComponents.value[0];
-  const panel = loadComponent('PropertyPanel', {
-    defineProps: () => ({selectedItem: station}),
+  const panel = loadComponent('ComponentPropertiesDialog', {
+    defineProps: () => ({item: station}),
     defineEmits: () => (event, payload) => {
       if (event === 'open-dialog') workspace.openDialog(payload);
       else workspace.handleUpdateComponentProperties(payload);
@@ -2749,8 +3079,8 @@ test('disassembly station saves its own unit count, mode and selectable BOM rows
     'placedComponents, activeDialog, dialogItem, openDialog, saveDialog, handleComponentPlaced, handleUpdateComponentProperties');
   workspace.handleComponentPlaced(buffer({id: 'split', type: 'disassemblyWorkstation'}));
   const station = workspace.placedComponents.value[0];
-  const panel = loadComponent('PropertyPanel', {
-    defineProps: () => ({selectedItem: station}),
+  const panel = loadComponent('ComponentPropertiesDialog', {
+    defineProps: () => ({item: station}),
     defineEmits: () => (event, payload) => {
       if (event === 'open-dialog') workspace.openDialog(payload);
       else workspace.handleUpdateComponentProperties(payload);
@@ -2846,9 +3176,9 @@ test('parallel workstation properties initialize defaults, validate edits and pr
   assert.equal(first.processingTime, 60);
   assert.equal(first.setupTime, 0);
   const originalId = first.equipmentIds[0];
-  const props = vue.reactive({selectedItem: first});
+  const props = vue.reactive({item: first});
   let updates = 0;
-  const panel = loadComponent('PropertyPanel', {
+  const panel = loadComponent('ComponentPropertiesDialog', {
     defineProps: () => props,
     defineEmits: () => (event, value) => { updates++; workspace.handleUpdateComponentProperties(value); },
   }, 'parallelWorkstationProperties, handleEquipmentCountChange, handleWorkstationTimeChange');
@@ -2880,10 +3210,10 @@ test('parallel workstation properties initialize defaults, validate edits and pr
   const restored = JSON.parse(JSON.stringify(first));
   workstationProperties.ensureParallelWorkstationEquipment(restored);
   assert.deepEqual(Array.from(restored.equipmentIds), Array.from(first.equipmentIds));
-  props.selectedItem = second;
+  props.item = second;
   assert.equal(panel.parallelWorkstationProperties.value.processingTime, 60);
   assert.equal(panel.parallelWorkstationProperties.value.setupTime, 0);
-  const file = path.resolve(__dirname, '../src/components/PropertyPanel.vue');
+  const file = path.resolve(__dirname, '../src/components/ComponentPropertiesDialog.vue');
   const {descriptor} = parse(fs.readFileSync(file, 'utf8'));
   assert.deepEqual(compileTemplate({source: descriptor.template.content, filename: file, id: 'parallel-properties'}).errors, []);
 });
@@ -2893,8 +3223,8 @@ test('workstation time edits preserve milliseconds, allow zero and stay with the
   const first = buffer({id: 'machine-1', type: 'workstation'});
   const second = buffer({id: 'machine-2', type: 'workstation'});
   workspace.placedComponents.value.push(first, second);
-  const props = vue.reactive({selectedItem: workspace.placedComponents.value[0]});
-  const panel = loadComponent('PropertyPanel', {
+  const props = vue.reactive({item: workspace.placedComponents.value[0]});
+  const panel = loadComponent('ComponentPropertiesDialog', {
     defineProps: () => props,
     defineEmits: () => (event, value) => workspace.handleUpdateComponentProperties(value),
   }, 'workstationProperties, handleWorkstationTimeChange');
@@ -2905,15 +3235,15 @@ test('workstation time edits preserve milliseconds, allow zero and stay with the
   ]) {
     const event = {target: {value: text}};
     panel.handleWorkstationTimeChange(field, event);
-    assert.equal(props.selectedItem[field], seconds);
+    assert.equal(props.item[field], seconds);
     assert.equal(inputRules.parseGenerationInterval(event.target.value, {allowZero: true}), seconds);
   }
-  props.selectedItem = workspace.placedComponents.value[1];
+  props.item = workspace.placedComponents.value[1];
   assert.equal(panel.workstationProperties.value.processingTime, 60);
   assert.equal(panel.workstationProperties.value.setupTime, 0);
   panel.handleWorkstationTimeChange('setupTime', {target: {value: '0.001'}});
-  assert.equal(props.selectedItem.setupTime, .001);
-  props.selectedItem = workspace.placedComponents.value[0];
+  assert.equal(props.item.setupTime, .001);
+  props.item = workspace.placedComponents.value[0];
   assert.equal(panel.workstationProperties.value.processingTime, 0);
   assert.equal(panel.workstationProperties.value.setupTime, 60.123);
 });
@@ -2921,8 +3251,8 @@ test('workstation time edits preserve milliseconds, allow zero and stay with the
 test('invalid workstation times restore the saved value and cannot change other component types', () => {
   const workspace = loadComponent('WorkspaceLayout', {}, 'placedComponents, handleUpdateComponentProperties');
   workspace.placedComponents.value.push(buffer({id: 'machine', type: 'workstation', processingTime: 60, setupTime: 0}));
-  const props = vue.reactive({selectedItem: workspace.placedComponents.value[0]});
-  const panel = loadComponent('PropertyPanel', {
+  const props = vue.reactive({item: workspace.placedComponents.value[0]});
+  const panel = loadComponent('ComponentPropertiesDialog', {
     defineProps: () => props,
     defineEmits: () => (event, value) => workspace.handleUpdateComponentProperties(value),
   }, 'handleWorkstationTimeChange');
@@ -2930,16 +3260,16 @@ test('invalid workstation times restore the saved value and cannot change other 
     const event = {target: {value: text}};
     panel.handleWorkstationTimeChange('processingTime', event);
     assert.equal(event.target.value, '1:0', text);
-    assert.equal(props.selectedItem.processingTime, 60);
+    assert.equal(props.item.processingTime, 60);
   }
   for (const value of [-1, NaN, Infinity, '60', Number.MAX_VALUE]) {
     workspace.handleUpdateComponentProperties({id: 'machine', processingTime: value});
-    assert.equal(props.selectedItem.processingTime, 60);
+    assert.equal(props.item.processingTime, 60);
   }
-  props.selectedItem.type = 'buffer';
+  props.item.type = 'buffer';
   panel.handleWorkstationTimeChange('processingTime', {target: {value: '2:0'}});
   workspace.handleUpdateComponentProperties({id: 'machine', processingTime: 120});
-  assert.equal(props.selectedItem.processingTime, 60);
+  assert.equal(props.item.processingTime, 60);
   assert.ok(Number.isNaN(inputRules.parseGenerationInterval('0')), 'input intervals still reject zero');
 });
 
@@ -2955,9 +3285,11 @@ test('port offsets are validated, clamped independently on resize and rotated wi
   const panel = loadComponent('PropertyPanel', {
     defineProps: () => props,
     defineEmits: () => (_, update) => workspace.handleUpdateComponentProperties(update),
-  }, 'componentPorts, handlePortCoordinateChange, portError, handleDimensionChange, rotateSelectedComponent');
-  const ports = () => Array.from(panel.componentPorts.value, ({key, offset}) => [key, offset.x, offset.y]);
+  }, 'portGroups, handlePortAvailabilityChange, handlePortCoordinateChange, portError, handleDimensionChange, rotateSelectedComponent');
+  const ports = (index = 0) => Array.from(panel.portGroups.value[index].ports, ({key, offset}) => [key, offset.x, offset.y]);
   assert.deepEqual(ports(), [['loadPoint', -3, 0], ['unloadPoint', 3, 0]]);
+  assert.equal(panel.portGroups.value[0].enabled, true);
+  assert.equal(panel.portGroups.value[1].enabled, false);
   const edit = (key, axis, value) => {
     const target = {value};
     panel.handlePortCoordinateChange(key, axis, {target});
@@ -2968,6 +3300,11 @@ test('port offsets are validated, clamped independently on resize and rotated wi
   assert.equal(edit('loadPoint', 'y', '2.01'), '1.75');
   assert.match(panel.portError.value, /上料点 Y.*-2 至 2/);
   assert.equal(edit('unloadPoint', 'x', '1'), '1');
+  panel.handlePortAvailabilityChange('agv', true);
+  assert.equal(machine.agvPortsEnabled, true);
+  assert.equal(edit('agvLoadPoint', 'x', '-2.5'), '-2.5');
+  assert.deepEqual(ports(1), [['agvLoadPoint', -2.5, -2], ['agvUnloadPoint', 1.5, -2]]);
+  panel.handlePortAvailabilityChange('agv', false);
   assert.equal(panel.portError.value, '');
   panel.handleDimensionChange('width', {target: {value: '4'}});
   assert.deepEqual(ports(), [['loadPoint', -2, 1.75], ['unloadPoint', 1, 0]]);
@@ -2975,14 +3312,18 @@ test('port offsets are validated, clamped independently on resize and rotated wi
   assert.deepEqual(ports(), [['loadPoint', -2, 1.75], ['unloadPoint', 1, 0]]);
   panel.rotateSelectedComponent(1);
   assert.deepEqual(ports(), [['loadPoint', 1.75, 2], ['unloadPoint', 0, -1]]);
+  panel.handlePortAvailabilityChange('agv', true);
+  assert.deepEqual(ports(1), [['agvLoadPoint', -2, 2], ['agvUnloadPoint', -2, -1.5]]);
   assert.equal(edit('loadPoint', 'y', '4'), '4');
   panel.handleDimensionChange('width', {target: {value: '2'}});
   assert.deepEqual(ports(), [['loadPoint', 1, 4], ['unloadPoint', 0, -1]]);
   assert.deepEqual({...stations.getComponentCenter(machine)}, {x: 0, y: 0});
   props.selectedItem = source;
   assert.deepEqual(ports(), [['unloadPoint', 1.5, 0]]);
+  assert.deepEqual(ports(1), [['agvUnloadPoint', .75, -1.5]]);
   props.selectedItem = sink;
   assert.deepEqual(ports(), [['loadPoint', -1.5, 0]]);
+  assert.deepEqual(ports(1), [['agvLoadPoint', -.75, -1.5]]);
 });
 
 test('connection lines and canvas rings use the same unloading and loading points', (t) => {
@@ -3009,6 +3350,34 @@ test('connection lines and canvas rings use the same unloading and loading point
     {...endpoints.start, radius: 4, color: '#dc2626'},
     {...endpoints.end, radius: 4, color: '#16a34a'},
   ]);
+
+  const [source, destination] = canvas.props.placedComponents;
+  const squares = [];
+  let rect = null;
+  ctx.beginPath = () => { arc = null; rect = null; };
+  ctx.rect = (x, y, width, height) => { rect = {x, y, width, height}; };
+  ctx.stroke = () => {
+    if (arc) rings.push({...arc, color: ctx.strokeStyle});
+    if (rect) squares.push({...rect, color: ctx.strokeStyle});
+  };
+  source.conveyorPortsEnabled = false;
+  source.agvPortsEnabled = true;
+  destination.agvPortsEnabled = true;
+  assert.equal(connectionGeometry.getConnectionGeometry(link, [source, destination]).enabled, false);
+  assert.equal(canvas.api.findConnectionPort(route.start), null);
+  const agvStart = componentPorts.getComponentPortPosition(source, 'agvUnloadPoint');
+  const agvEnd = componentPorts.getComponentPortPosition(destination, 'agvLoadPoint');
+  assert.equal(canvas.api.findConnectionPort(agvStart), null);
+  rings.length = 0;
+  canvas.api.drawGridNow();
+  const squareAt = (point, color) => {
+    const {x, y} = canvas.api.connectionScreenPoint(point);
+    return {x: x - 4, y: y - 4, width: 8, height: 8, color};
+  };
+  assert.deepEqual(rings, [{...endpoints.end, radius: 4, color: '#16a34a'}]);
+  assert.deepEqual(squares, [squareAt(agvStart, '#dc2626'), squareAt(agvEnd, '#16a34a')]);
+  source.conveyorPortsEnabled = true;
+  assert.equal(canvas.api.findConnectionPort(route.start).component.id, 'from');
 });
 
 test('a connection using offsets set at the centers keeps its length when resized around those centers', () => {

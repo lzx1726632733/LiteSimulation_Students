@@ -69,7 +69,7 @@ export function getCanvasMoveBounds(ids, components) {
         } else if (item.type === 'AGVpath' && item.nodes?.length) {
             const movesStart = ids.has(item.fromId);
             const movesEnd = ids.has(item.toId);
-            if (movesStart && movesEnd && item.fromId !== item.toId) {
+            if (movesStart && movesEnd && (item.fromId !== item.toId || item.fromPort !== item.toPort)) {
                 bounds.push(getCanvasItemBounds(item));
             } else {
                 const padding = getPathWidth(item) / 2;

@@ -78,6 +78,7 @@
                     :activeControl="activeControl"  tips="父组件调用子组件时顺便传参"
                     :placedComponents="placedComponents"
                     :workpieces="workpieces"
+                    :agvs="agvs"
                     :showCoordinateSystem="showCoordinateSystem"
                     :canvas-boundary="canvasBoundary"
                     :selectedId="selectedId"
@@ -134,16 +135,16 @@
             />
         </div>
     </div>
-    <ComponentPropertiesDialog v-if="componentPropertiesItem" :key="componentPropertiesItem.id" :item="componentPropertiesItem"
-                               @close="componentPropertiesId = null" @open-dialog="openDialog"
-                               @update-component-properties="handleUpdateComponentProperties"/>
-    <WallExitDialog v-if="activeDialog?.dialogType === 'wall-exits' && dialogItem"
-                    :key="activeDialog.key" :wall="dialogItem" :validate="validateWallExits"
-                    @close="activeDialog = null" @save="saveDialog"/>
-    <Dialog v-else-if="activeDialog && (dialogItem || activeDialog.dialogType === 'finite-canvas')"
+    <ComponentPropertiesDialog v-if="componentPropertiesDraft" ref="componentPropertiesDialog"
+                               :key="componentPropertiesDraft.id" :item="componentPropertiesDraft"
+                               :placed-components="placedComponents" :has-basic-changes="hasBasicPropertyChanges"
+                               :has-pending-editor="!!activeDialog?.componentDraft"
+                               :apply-draft="applyComponentProperties"
+                               @close="closeComponentProperties" @open-dialog="openComponentPropertyEditor"
+                               @edit-basic="stageComponentProperties"/>
+    <Dialog v-if="activeDialog && (dialogItem || activeDialog.dialogType === 'finite-canvas')"
             :key="activeDialog.key"
             :item="dialogItem" :dialog-type="activeDialog.dialogType"
-            :placed-components="placedComponents"
             :assembly-recipe="activeDialog.dialogType === 'assembly-recipe' ? activeDialog.recipe : null"
             :assembly-mode="activeDialog.mode"
             :assembly-packing-type="activeDialog.packingType"
@@ -153,6 +154,7 @@
             :canvas-size="activeDialog.canvasSize"
             :minimum-canvas-size="activeDialog.dialogType === 'finite-canvas' ? minimumCanvasSize : undefined"
             :validate-triangle="getTriangleDefinitionError"
+            :validate-wall-exits="validateWallExits"
             @close="activeDialog = null" @save="saveDialog"/>
 </template>
 
@@ -163,13 +165,14 @@ import DesignCanvas from './DesignCanvas.vue'
 import PropertyPanel from './PropertyPanel.vue'
 import ComponentPropertiesDialog from './ComponentPropertiesDialog.vue'
 import Dialog from './Dialog.vue'
-import WallExitDialog from './WallExitDialog.vue'
 import ConsolePanel from './ConsolePanel.vue'
 import {getComponentLabel} from '../utils/componentLabel.js'
 import {STATION_TYPES, getStationType, getNextStationIndex, getComponentCenter, getComponentFootprint, getComponentQuarterTurns} from '../utils/stations.js'
 import {CIRCULAR_OBSTACLE_TYPE, getCircleRadius, MIN_CIRCLE_RADIUS, RECTANGULAR_OBSTACLE_TYPE, RESIZABLE_COMPONENT_TYPES, PRODUCTION_COMPONENT_TYPES} from '../utils/componentAppearance.js'
-import {getPathParameters} from '../utils/agvPath.js'
-import {AGV_CONFIGURATION_TYPE, DUPLICATE_AGV_CONFIGURATION_MESSAGE, findAgvConfiguration, getAgvParkingCapacity, getAgvRowsError, isValidAgvRange} from '../utils/agvConfiguration.js'
+import {AGV_PATH_DIRECTIONS, getAgvPathDirection, getPathParameters} from '../utils/agvPath.js'
+import {AGV_CONFIGURATION_TYPE, DUPLICATE_AGV_CONFIGURATION_MESSAGE, findAgvConfiguration, getAgvParkingCapacity, getAgvRowsError, getAgvType, isValidAgvRange} from '../utils/agvConfiguration.js'
+import {AGV_CALL_TIMINGS, readAgvCallDraft} from '../utils/agvCall.js'
+import {getAgvNetwork, getCustomAgvRoutesError} from '../utils/agvNetwork.js'
 import {menuControls} from "@/config/controlMenuData";
 import {simulationToolBarMenus} from '../config/simulationToolBarMenuData.js'
 import {createBootstrapTooltipDirective} from '../assets/bootstrap/tooltipController.js'
@@ -178,7 +181,7 @@ import {WORKSTATION_PROPERTY_DEFAULTS, PARALLEL_WORKSTATION_PROPERTY_DEFAULTS, i
 import {ASSEMBLY_MODES, CONTAINER_TYPES, getAssemblyPackingType, getAssemblyRecipeError, getAssemblyUnitCount, isValidAssemblyUnitCount} from '../utils/assemblyRecipes.js'
 import {DISASSEMBLY_MODES, getDisassemblyRecipeError, getDisassemblyUnitCount, isValidDisassemblyUnitCount} from '../utils/disassemblyRecipes.js'
 import {BUFFER_PROPERTY_DEFAULTS, isValidBufferProperty} from '../utils/bufferProperties.js'
-import {fitComponentPorts, getLocalComponentPorts, setComponentPortOffset} from '../utils/componentPorts.js'
+import {fitComponentPorts, getAgvEndpointPosition, getLocalComponentPorts, setComponentPortOffset, setComponentPortsEnabled} from '../utils/componentPorts.js'
 import {createInputSimulation} from '../utils/inputSimulation.js'
 import {DEFAULT_WORKPIECE_SPEED, getConnectionGeometry, getConnectionSegmentMove, getEditableRouteGeometry} from '../utils/connectionLine.js'
 import {clampCanvasOffset, encloseCanvasBounds, fitsCanvasBounds, getCanvasItemBounds, getCanvasMoveBounds, getCanvasSizeError} from '../utils/canvasBoundary.js'
@@ -214,10 +217,12 @@ const simulationSpeed = ref(1.0)
 const showCoordinateSystem = ref(true)
 const inputSimulation = createInputSimulation()
 const workpieces = shallowRef(inputSimulation.workpieces)
+const agvs = shallowRef(null)
 
 function generateWorkpieces() {
     if (inputSimulation.advanceTo(elapsedMilliseconds.value, placedComponents.value)) {
         workpieces.value = [...inputSimulation.workpieces]
+        agvs.value = [...inputSimulation.agvs]
     }
 }
 
@@ -225,6 +230,7 @@ function resetWorkpieces() {
     inputSimulation.reset()
     inputSimulation.syncAttachments(placedComponents.value)
     workpieces.value = []
+    agvs.value = null
 }
 
 function getEquipmentStates(stationId) {
@@ -374,7 +380,8 @@ function undoCanvasEdit() {
         const existing = current.get(item.id)
         return existing && JSON.stringify(existing) === JSON.stringify(item) ? existing : item
     })
-    if (dialogItem.value && !restored.includes(dialogItem.value)) activeDialog.value = null
+    const editingItem = current.get(activeDialog.value?.itemId)
+    if (editingItem && !restored.includes(editingItem)) activeDialog.value = null
     finiteCanvas.value = previous.canvas
     placedComponents.value = restored
     handleSelectComponents(previous.selection)
@@ -423,16 +430,76 @@ const handleFiniteCanvasToggle = (event) => {
         width: Math.max(current.width, Math.ceil(minimum.width)),
     }}
 }
-const dialogItem = computed(() => placedComponents.value.find(item => item.id === activeDialog.value?.itemId))
 const componentPropertiesId = ref(null)
+const componentPropertiesDialog = ref(null)
+const componentPropertiesChanges = ref({})
 const componentPropertiesItem = computed(() => placedComponents.value.find(item => item.id === componentPropertiesId.value))
-watch(componentPropertiesItem, item => {
-    if (!item) componentPropertiesId.value = null
+const hasBasicPropertyChanges = computed(() => Object.keys(componentPropertiesChanges.value).length > 0)
+const componentPropertiesDraft = computed(() => componentPropertiesItem.value && {
+    ...componentPropertiesItem.value, ...componentPropertiesChanges.value,
 })
+const dialogItem = computed(() => activeDialog.value?.componentDraft
+    ? componentPropertiesDraft.value
+    : placedComponents.value.find(item => item.id === activeDialog.value?.itemId))
+watch(componentPropertiesItem, item => {
+    if (!item) closeComponentProperties()
+})
+
+function closeComponentProperties() {
+    if (activeDialog.value?.componentDraft) activeDialog.value = null
+    componentPropertiesChanges.value = {}
+    componentPropertiesId.value = null
+}
 
 function openComponentProperties(id) {
     const item = placedComponents.value.find(component => component.id === id)
-    if (PRODUCTION_COMPONENT_TYPES.has(item?.type)) componentPropertiesId.value = id
+    if ((!PRODUCTION_COMPONENT_TYPES.has(item?.type) && item?.type !== AGV_CONFIGURATION_TYPE) || componentPropertiesId.value === id) return
+    if (componentPropertiesDialog.value) {
+        componentPropertiesDialog.value.requestClose(() => { componentPropertiesId.value = id })
+    } else {
+        componentPropertiesChanges.value = {}
+        componentPropertiesId.value = id
+    }
+}
+
+function stageComponentProperties({id, ...properties}) {
+    const item = componentPropertiesItem.value
+    if (item?.id !== id) return
+    const draft = {...componentPropertiesDraft.value}
+    if (item.type === AGV_CONFIGURATION_TYPE) applyAgvConfigurationProperties(draft, properties)
+    else applyProductionProperties(draft, properties)
+    componentPropertiesChanges.value = Object.fromEntries(Object.entries(draft).filter(([key, value]) =>
+        value !== item[key] && JSON.stringify(value) !== JSON.stringify(item[key])))
+}
+
+const applyComponentProperties = recordCanvasEdit(callDraft => {
+    const item = componentPropertiesItem.value
+    if (!item) return {error: '当前组件已不存在。'}
+    if (activeDialog.value?.componentDraft) return {error: '请先完成或关闭当前子窗口。'}
+    if (item.type === AGV_CONFIGURATION_TYPE) {
+        const changes = componentPropertiesChanges.value
+        const fleetError = changes.agvRows && getAgvRowsError(changes.agvRows, placedComponents.value)
+        if (fleetError) return {error: fleetError, tab: 'basic'}
+        const routeError = changes.agvCustomRoutes && getCustomAgvRoutesError(getAgvNetwork(placedComponents.value), changes.agvCustomRoutes)
+        if (routeError) return {error: routeError, tab: 'agv-routes'}
+        if (hasBasicPropertyChanges.value) {
+            const agvRows = changes.agvRows?.map(row => ({...row, agvType: getAgvType(row)}))
+            applyAgvConfigurationProperties(item, {...changes, agvRows})
+        }
+        componentPropertiesChanges.value = {}
+        return {}
+    }
+    const result = readAgvCallDraft(callDraft, placedComponents.value)
+    if (result.error) return {...result, tab: 'call-agv'}
+    if (hasBasicPropertyChanges.value) handleUpdateComponentProperties({id: item.id, ...componentPropertiesChanges.value})
+    const {settings} = result
+    if (item.agvCall || settings.rows.length || settings.timing !== AGV_CALL_TIMINGS[0].value) item.agvCall = settings
+    componentPropertiesChanges.value = {}
+    return result
+})
+
+function openComponentPropertyEditor(request) {
+    openDialog({...request, componentDraft: true})
 }
 
 const findConnectionCorner = (item, index) => Number.isInteger(index) && index >= 0
@@ -441,9 +508,9 @@ const findConnectionCorner = (item, index) => Number.isInteger(index) && index >
 const dialogConnectionCorner = computed(() => activeDialog.value?.dialogType === 'connection-radius'
     ? findConnectionCorner(dialogItem.value, activeDialog.value.rowIndex)
     : null)
-const openDialog = ({itemId, dialogType, rowIndex = null, editMode}) => {
-    const item = placedComponents.value.find(component => component.id === itemId)
-    if (!item) return
+const openDialog = ({itemId, dialogType, rowIndex = null, editMode, componentDraft = false}) => {
+    const item = componentDraft ? componentPropertiesDraft.value : placedComponents.value.find(component => component.id === itemId)
+    if (!item || item.id !== itemId) return
     if (dialogType === 'connection-radius') {
         if (!findConnectionCorner(item, rowIndex)) return
         activeDialog.value = {itemId, dialogType, rowIndex, key: ++nextDialogKey}
@@ -456,10 +523,6 @@ const openDialog = ({itemId, dialogType, rowIndex = null, editMode}) => {
     }
     if (dialogType === 'wall-exits') {
         if (item.type === RECTANGULAR_WALL_TYPE) activeDialog.value = {itemId, dialogType, key: ++nextDialogKey}
-        return
-    }
-    if (dialogType === 'agv-configuration') {
-        if (item.type === AGV_CONFIGURATION_TYPE) activeDialog.value = {itemId, dialogType, key: ++nextDialogKey}
         return
     }
     const isDisassembly = dialogType === 'disassembly-recipe'
@@ -479,10 +542,11 @@ const openDialog = ({itemId, dialogType, rowIndex = null, editMode}) => {
             packingType = CONTAINER_TYPES[0]
         }
     }
-    activeDialog.value = {itemId, dialogType, recipe, mode, packingType, key: ++nextDialogKey}
+    activeDialog.value = {itemId, dialogType, recipe, mode, packingType, componentDraft, key: ++nextDialogKey}
 }
-const saveDialog = ({itemId, dialogType, properties, assemblyRecipe, disassemblyRecipe, radius, canvasSize, triangleVertices, wallExits, agvRows}) => {
+const saveDialog = ({itemId, dialogType, properties, assemblyRecipe, disassemblyRecipe, radius, canvasSize, triangleVertices, wallExits}) => {
     if (itemId !== activeDialog.value?.itemId || dialogType !== activeDialog.value?.dialogType) return
+    const updateProperties = activeDialog.value.componentDraft ? stageComponentProperties : handleUpdateComponentProperties
     if (dialogType === 'finite-canvas') {
         if (getCanvasSizeError(canvasSize, minimumCanvasSize.value)) return
         applyFiniteCanvas({enabled: true, length: canvasSize.length, width: canvasSize.width})
@@ -502,7 +566,7 @@ const saveDialog = ({itemId, dialogType, properties, assemblyRecipe, disassembly
         const index = original ? recipes.indexOf(original) : recipes.length
         if (index !== -1) {
             recipes[index] = recipe
-            handleUpdateComponentProperties({id: itemId, [field]: recipes})
+            updateProperties({id: itemId, [field]: recipes})
         }
     } else if (dialogType === 'connection-radius') {
         const corner = dialogConnectionCorner.value
@@ -512,10 +576,8 @@ const saveDialog = ({itemId, dialogType, properties, assemblyRecipe, disassembly
         if (!applyTriangleDefinition(triangleVertices)) return
     } else if (dialogType === 'wall-exits') {
         if (!applyWallExits(wallExits)) return
-    } else if (dialogType === 'agv-configuration') {
-        if (!applyAgvRows(agvRows)) return
     } else {
-        handleUpdateComponentProperties({id: itemId, ...properties})
+        updateProperties({id: itemId, ...properties})
     }
     activeDialog.value = null
 }
@@ -600,7 +662,7 @@ const handleComponentPlaced = recordCanvasEdit((component) => {
         return
     }
     if (hasWallRouteCollision(placedComponents.value, [component])) {
-        handleAddLog('无法放置：连接线和 AGV 路径必须从围墙出口通过。')
+        handleAddLog('无法放置：传送带和 AGV 路径必须从围墙出口通过。')
         return
     }
     if ((component.type === 'connectionLine' || component.type === 'AGVpath') && component.affectedEndpoint === undefined) {
@@ -760,7 +822,7 @@ function getWallEditError(wall) {
     if (error) return error
     if (!fitsCanvasBounds(getCanvasItemBounds(wall), canvasBoundary.value)) return '墙体会超出有限画布。'
     if (hasComponentCollision(placedComponents.value, [wall])) return '墙体会与其他组件重叠。'
-    if (hasWallRouteCollision(placedComponents.value, [wall])) return '墙体会挡住已有的连接线或 AGV 路径。'
+    if (hasWallRouteCollision(placedComponents.value, [wall])) return '墙体会挡住已有的传送带或 AGV 路径。'
     return ''
 }
 
@@ -772,13 +834,6 @@ const applyWallExits = recordCanvasEdit(wallExits => {
     return true
 })
 
-const applyAgvRows = recordCanvasEdit(rows => {
-    const config = dialogItem.value
-    if (config?.type !== AGV_CONFIGURATION_TYPE || getAgvRowsError(rows, placedComponents.value)) return false
-    config.agvRows = rows.map(row => ({...row}))
-    return true
-})
-
 function clearAgvParkingAssignment(stationId) {
     const config = findAgvConfiguration(placedComponents.value)
     const index = config?.agvRows?.findIndex(row => row.stationId === stationId) ?? -1
@@ -787,8 +842,51 @@ function clearAgvParkingAssignment(stationId) {
 
 function routeChangesAreClear(...proposed) {
     if (!hasWallRouteCollision(placedComponents.value, proposed)) return true
-    handleAddLog('无法修改：连接线或 AGV 路径会穿过实体墙。')
+    handleAddLog('无法修改：传送带或 AGV 路径会穿过实体墙。')
     return false
+}
+
+function getConnectedAgvPathChanges(proposedComponents, translateWaypoints = false) {
+    const byId = new Map(proposedComponents.map(item => [item.id, item]))
+    const paths = []
+    for (const component of placedComponents.value) {
+        if (component.type !== 'AGVpath' || !component.nodes?.length) continue
+        const from = getAgvEndpointPosition(byId.get(component.fromId), component.fromPort)
+        const to = getAgvEndpointPosition(byId.get(component.toId), component.toPort)
+        if (!from && !to) continue
+        const first = component.nodes[0], last = component.nodes.at(-1)
+        const dx = from ? from.x - first.x : 0
+        const dy = from ? from.y - first.y : 0
+        const distinctEndpoints = component.fromId !== component.toId || component.fromPort !== component.toPort
+        const translate = translateWaypoints && from && to && distinctEndpoints &&
+            Math.abs(to.x - last.x - dx) < 1e-8 && Math.abs(to.y - last.y - dy) < 1e-8
+        const nodes = component.nodes.map((point, index) => {
+            if (index === 0 && from) return from
+            if (index === component.nodes.length - 1 && to) return to
+            return translate ? {x: point.x + dx, y: point.y + dy} : point
+        })
+        paths.push({component, proposed: {...component, nodes}})
+    }
+    return paths
+}
+
+function applyAgvPathChanges(paths) {
+    for (const {component, proposed} of paths) {
+        component.nodes = proposed.nodes
+        clampAGVPathCornerRadii(component)
+    }
+}
+
+function applyComponentGeometry(target, proposed) {
+    const paths = getConnectedAgvPathChanges([proposed])
+    const pathItems = paths.map(path => path.proposed)
+    if (canvasBoundary.value && pathItems.some(path => !fitsCanvasBounds(getCanvasItemBounds(path), canvasBoundary.value))) {
+        handleAddLog('有限画布：修改组件会使关联的 AGV 通道越界。')
+        return
+    }
+    if (!routeChangesAreClear(proposed, ...pathItems)) return
+    Object.assign(target, proposed)
+    applyAgvPathChanges(paths)
 }
 
 function getTriangleDefinitionChanges(target, vertices) {
@@ -861,56 +959,98 @@ const handleUpdateComponentPosition = recordCanvasEdit(({id, x, y, nodes, connec
     return handleUpdateComponentPositions([{id, x, y}])
 })
 
-const handleUpdateComponentProperties = recordCanvasEdit(({
-                                             id,
-                                             length,
-                                             angle,
-                                             workpieceSpeed,
-                                             affectedEndpoint,
-                                             connectionSegment,
-                                             connectionRadius,
-                                             circleRadius,
-                                             wallThickness,
-                                             wallThicknessMode,
-                                             width,
-                                             height,
-                                             rotationDelta,
-                                             portOffset,
-                                             shadowColor,
-                                             stationType,
-                                             pathWidth,
-                                             cornerRadii,
-                                             reverseDirection,
-                                             inputRuleRows,
-                                             inputType,
-                                             generationInterval,
-                                             firstGenerationTime,
-                                             maxOutputCount,
-                                             inputCloseTime,
-                                             inputCloseEnabled,
-                                             workpieceDisplayMode,
-                                             processingTime,
-                                             setupTime,
-                                             equipmentCount,
-                                             assemblyUnitCount,
-                                             assemblyMode,
-                                             assemblyRecipes,
-                                             disassemblyUnitCount,
-                                             disassemblyMode,
-                                             disassemblyRecipes,
-                                             bufferCapacity,
-                                             minimumStayTime,
-                                             agvRangeEnabled,
-                                             agvRange
-                                         }) => {
+function applyProductionProperties(target, {
+    inputType, inputRuleMode, inputRuleRows, generationInterval, firstGenerationTime, maxOutputCount,
+    inputCloseTime, inputCloseEnabled, workpieceDisplayMode, processingTime, setupTime, equipmentCount,
+    assemblyUnitCount, assemblyMode, assemblyRecipes, disassemblyUnitCount, disassemblyMode, disassemblyRecipes,
+    bufferCapacity, minimumStayTime,
+}) {
+    if (target.type === 'systemInput') {
+        const inputProperties = {inputType, inputRuleMode, generationInterval, firstGenerationTime, maxOutputCount, inputCloseTime, inputCloseEnabled, workpieceDisplayMode}
+        for (const [field, value] of Object.entries(inputProperties)) {
+            if (isValidInputProperty(field, value)) target[field] = value
+        }
+    }
+
+    if (target.type === 'systemInput' && Array.isArray(inputRuleRows)) {
+        target.inputRuleRows = inputRuleRows.map(row => ({...row}))
+    }
+
+    if (target.type === 'workstation' || target.type === 'parallelWorkstation') {
+        for (const [field, value] of Object.entries({processingTime, setupTime})) {
+            if (isValidWorkstationProperty(field, value)) target[field] = value
+        }
+    }
+    if (target.type === 'parallelWorkstation' && isValidParallelWorkstationProperty('equipmentCount', equipmentCount)) {
+        target.equipmentCount = equipmentCount
+    }
+    if (target.type === 'assemblyWorkstation') {
+        if (isValidAssemblyUnitCount(assemblyUnitCount)) target.assemblyUnitCount = assemblyUnitCount
+        if (Array.isArray(assemblyRecipes) && assemblyRecipes.every(recipe => !getAssemblyRecipeError(recipe))) {
+            target.assemblyRecipes = assemblyRecipes
+        }
+        if (ASSEMBLY_MODES.some(mode => mode.value === assemblyMode) && assemblyMode !== target.assemblyMode) {
+            // 旧 BOM 没有行级类型，按切换前的显示值保留其打包类型。
+            if (target.assemblyRecipes?.some(recipe => recipe.packingType == null)) {
+                target.assemblyRecipes = target.assemblyRecipes.map(recipe => recipe.packingType != null ? recipe : {
+                    ...recipe, packingType: getAssemblyPackingType(recipe, target.assemblyMode),
+                })
+            }
+            target.assemblyMode = assemblyMode
+        }
+    }
+    if (target.type === 'disassemblyWorkstation') {
+        if (isValidDisassemblyUnitCount(disassemblyUnitCount)) target.disassemblyUnitCount = disassemblyUnitCount
+        if (DISASSEMBLY_MODES.some(mode => mode.value === disassemblyMode)) target.disassemblyMode = disassemblyMode
+        if (Array.isArray(disassemblyRecipes) && disassemblyRecipes.every(recipe => !getDisassemblyRecipeError(recipe, {allowEmpty: true}))) {
+            target.disassemblyRecipes = disassemblyRecipes
+        }
+    }
+    if (target.type === 'buffer') {
+        for (const [field, value] of Object.entries({bufferCapacity, minimumStayTime})) {
+            if (isValidBufferProperty(field, value)) target[field] = value
+        }
+    }
+}
+
+function applyAgvConfigurationProperties(target, {agvRangeEnabled, agvRange, agvRows, agvCustomRoutes}) {
+    if (typeof agvRangeEnabled === 'boolean') {
+        target.agvRangeEnabled = agvRangeEnabled
+        if (!agvRangeEnabled) target.agvRange = null
+    }
+    if (target.agvRangeEnabled && isValidAgvRange(agvRange)) target.agvRange = agvRange
+    if (Array.isArray(agvRows)) target.agvRows = agvRows.map(row => ({...row}))
+    if (Array.isArray(agvCustomRoutes)) target.agvCustomRoutes = agvCustomRoutes
+}
+
+const handleUpdateComponentProperties = recordCanvasEdit((properties) => {
+    const {
+        id,
+        length,
+        angle,
+        workpieceSpeed,
+        conveyorWidth,
+        affectedEndpoint,
+        connectionSegment,
+        connectionRadius,
+        circleRadius,
+        wallThickness,
+        wallThicknessMode,
+        width,
+        height,
+        rotationDelta,
+        portOffset,
+        portAvailability,
+        shadowColor,
+        stationType,
+        pathWidth,
+        cornerRadii,
+        travelDirection
+    } = properties
     const target = placedComponents.value.find((item) => item.id === id)
     if (!target) return
 
-    if (target.type === AGV_CONFIGURATION_TYPE) {
-        if (typeof agvRangeEnabled === 'boolean') target.agvRangeEnabled = agvRangeEnabled
-        if (!target.agvRangeEnabled) target.agvRange = null
-        else if (isValidAgvRange(agvRange)) target.agvRange = agvRange
-    }
+    if (target.type === AGV_CONFIGURATION_TYPE) applyAgvConfigurationProperties(target, properties)
 
     if (target.type === CIRCULAR_OBSTACLE_TYPE) {
         resizeCircleObstacle(target, circleRadius)
@@ -940,6 +1080,9 @@ const handleUpdateComponentProperties = recordCanvasEdit(({
     if (target.type === 'connectionLine' && Number.isFinite(workpieceSpeed) && workpieceSpeed >= 0) {
         target.workpieceSpeed = workpieceSpeed
     }
+    if (target.type === 'connectionLine' && Number.isFinite(conveyorWidth) && conveyorWidth > 0) {
+        target.conveyorWidth = conveyorWidth
+    }
     if ((target.type === 'connectionLine' || isAgvPath) &&
         (connectionSegment || connectionRadius || length !== undefined || angle !== undefined)) {
         const geometry = getEditableRouteGeometry(target, placedComponents.value)
@@ -958,7 +1101,7 @@ const handleUpdateComponentProperties = recordCanvasEdit(({
         const {point, nodeIndex} = update
         const segmentAngles = geometry.rows.filter(row => row.type === 'Line')
             .map(row => row.index === edit.index ? update.angle : row.angle)
-        const routeLabel = isAgvPath ? 'AGV 路径' : '连接线'
+        const routeLabel = isAgvPath ? 'AGV 路径' : '传送带'
         if (nodeIndex === 0 || nodeIndex === geometry.nodes.length - 1) {
             const moving = nodeIndex === 0 ? geometry.from : geometry.to
             if (!moving || (geometry.nodes.length === 2 &&
@@ -994,52 +1137,9 @@ const handleUpdateComponentProperties = recordCanvasEdit(({
 
     if (target.type === 'connectionLine') return
 
-    if (target.type === 'systemInput') {
-        const inputProperties = {inputType, generationInterval, firstGenerationTime, maxOutputCount, inputCloseTime, inputCloseEnabled, workpieceDisplayMode}
-        for (const [field, value] of Object.entries(inputProperties)) {
-            if (isValidInputProperty(field, value)) target[field] = value
-        }
-    }
-
-    if (target.type === 'systemInput' && Array.isArray(inputRuleRows)) {
-        target.inputRuleRows = inputRuleRows.map(row => ({...row}))
-    }
-
-    if (target.type === 'workstation' || target.type === 'parallelWorkstation') {
-        for (const [field, value] of Object.entries({processingTime, setupTime})) {
-            if (isValidWorkstationProperty(field, value)) target[field] = value
-        }
-    }
-    if (target.type === 'parallelWorkstation' && isValidParallelWorkstationProperty('equipmentCount', equipmentCount)) {
-        target.equipmentCount = equipmentCount
+    applyProductionProperties(target, properties)
+    if (target.type === 'parallelWorkstation' && isValidParallelWorkstationProperty('equipmentCount', properties.equipmentCount)) {
         ensureParallelWorkstationEquipment(target)
-    }
-    if (target.type === 'assemblyWorkstation') {
-        if (isValidAssemblyUnitCount(assemblyUnitCount)) target.assemblyUnitCount = assemblyUnitCount
-        if (Array.isArray(assemblyRecipes) && assemblyRecipes.every(recipe => !getAssemblyRecipeError(recipe))) {
-            target.assemblyRecipes = assemblyRecipes
-        }
-        if (ASSEMBLY_MODES.some(mode => mode.value === assemblyMode) && assemblyMode !== target.assemblyMode) {
-            // 旧 BOM 没有行级类型，按切换前的显示值保留其打包类型。
-            if (target.assemblyRecipes?.some(recipe => recipe.packingType == null)) {
-                target.assemblyRecipes = target.assemblyRecipes.map(recipe => recipe.packingType != null ? recipe : {
-                    ...recipe, packingType: getAssemblyPackingType(recipe, target.assemblyMode),
-                })
-            }
-            target.assemblyMode = assemblyMode
-        }
-    }
-    if (target.type === 'disassemblyWorkstation') {
-        if (isValidDisassemblyUnitCount(disassemblyUnitCount)) target.disassemblyUnitCount = disassemblyUnitCount
-        if (DISASSEMBLY_MODES.some(mode => mode.value === disassemblyMode)) target.disassemblyMode = disassemblyMode
-        if (Array.isArray(disassemblyRecipes) && disassemblyRecipes.every(recipe => !getDisassemblyRecipeError(recipe, {allowEmpty: true}))) {
-            target.disassemblyRecipes = disassemblyRecipes
-        }
-    }
-    if (target.type === 'buffer') {
-        for (const [field, value] of Object.entries({bufferCapacity, minimumStayTime})) {
-            if (isValidBufferProperty(field, value)) target[field] = value
-        }
     }
 
     if (isAgvPath) {
@@ -1058,17 +1158,8 @@ const handleUpdateComponentProperties = recordCanvasEdit(({
             clampAGVPathCornerRadii(proposed)
             if (routeChangesAreClear(proposed)) target.cornerRadii = proposed.cornerRadii
         }
-        if (reverseDirection) {
-            const path = getPathParameters(target.nodes, target)
-            target.nodes = [...(target.nodes || [])].reverse()
-            target.cornerRadii = (path?.cornerRadii ?? []).reverse()
-            if (target.segmentAngles) {
-                target.segmentAngles = [...target.segmentAngles].reverse().map(angle => angle > 0 ? angle - 180 : angle + 180)
-            }
-            if (target.segments) target.segments = [...target.segments].reverse()
-            ;
-            [target.fromId, target.toId] = [target.toId, target.fromId]
-            ;[target.fromName, target.toName] = [target.toName, target.fromName]
+        if (AGV_PATH_DIRECTIONS.includes(travelDirection) && travelDirection !== getAgvPathDirection(target)) {
+            target.travelDirection = travelDirection
         }
         return
     }
@@ -1096,14 +1187,15 @@ const handleUpdateComponentProperties = recordCanvasEdit(({
         } else {
             const previousPorts = (updateWidth || updateHeight) && isResizable ? getLocalComponentPorts(target) : null
             if (previousPorts) fitComponentPorts(proposed, previousPorts)
-            if (routeChangesAreClear(proposed)) Object.assign(target, proposed)
+            applyComponentGeometry(target, proposed)
         }
     }
     if (portOffset) {
         const proposed = {...target}
         setComponentPortOffset(proposed, portOffset.key, portOffset.point)
-        if (routeChangesAreClear(proposed)) Object.assign(target, proposed)
+        applyComponentGeometry(target, proposed)
     }
+    if (portAvailability) setComponentPortsEnabled(target, portAvailability.group, portAvailability.enabled)
     if (typeof shadowColor === 'string') target.shadowColor = shadowColor
     const station = STATION_TYPES.find((type) => type.value === stationType)
     if (target.type === 'node' && station) {
@@ -1116,50 +1208,26 @@ const handleUpdateComponentProperties = recordCanvasEdit(({
     }
 })
 
-// 多选拖动先同时更新控件，再同步站点关联路径，避免中间状态误缩小圆角。
+// 多选拖动同时更新控件及关联端点，避免中间状态误缩小圆角。
 const handleUpdateComponentPositions = recordCanvasEdit((positions) => {
-    const movedNodes = new Map()
     const updates = []
-    const paths = []
     for (const {id, x, y} of positions) {
         const target = placedComponents.value.find((item) => item.id === id)
         if (!target || !Number.isFinite(x) || !Number.isFinite(y)) continue
         if (canvasBoundary.value && !fitsCanvasBounds(getCanvasItemBounds({...target, x, y}), canvasBoundary.value)) return
         updates.push({target, x, y})
-        if (target.type === 'node') movedNodes.set(id, {x, y})
     }
     const movedComponents = updates.map(({target, x, y}) => ({...target, x, y}))
     if (hasComponentCollision(placedComponents.value, movedComponents)) {
         handleAddLog('无法移动：组件占地会与其他组件重叠。')
         return false
     }
-    for (const component of movedNodes.size ? placedComponents.value : []) {
-        if (component.type !== 'AGVpath' || !component.nodes?.length) continue
-        const from = movedNodes.get(component.fromId)
-        const to = movedNodes.get(component.toId)
-        if (!from && !to) continue
-        // 两端站点同向移动时整条路径一起平移，保持原有走向和圆角。
-        const first = component.nodes[0]
-        const last = component.nodes[component.nodes.length - 1]
-        const dx = from ? from.x - first.x : 0
-        const dy = from ? from.y - first.y : 0
-        const moveWholePath = from && to && component.fromId !== component.toId &&
-            Math.abs(to.x - last.x - dx) < 1e-8 && Math.abs(to.y - last.y - dy) < 1e-8
-        const nodes = component.nodes.map((point, index) => {
-            if (index === 0 && from) return {...from}
-            if (index === component.nodes.length - 1 && to) return {...to}
-            return moveWholePath ? {x: point.x + dx, y: point.y + dy} : point
-        })
-        if (canvasBoundary.value && !fitsCanvasBounds(getCanvasItemBounds({...component, nodes}), canvasBoundary.value)) return
-        paths.push({component, nodes})
-    }
-    if (hasWallRouteCollision(placedComponents.value,
-        [...movedComponents, ...paths.map(({component, nodes}) => ({...component, nodes}))])) return false
+    const paths = getConnectedAgvPathChanges(movedComponents, true)
+    const pathItems = paths.map(path => path.proposed)
+    if (canvasBoundary.value && pathItems.some(path => !fitsCanvasBounds(getCanvasItemBounds(path), canvasBoundary.value))) return false
+    if (hasWallRouteCollision(placedComponents.value, [...movedComponents, ...pathItems])) return false
     for (const {target, x, y} of updates) Object.assign(target, {x, y})
-    for (const {component, nodes} of paths) {
-        component.nodes = nodes
-        clampAGVPathCornerRadii(component)
-    }
+    applyAgvPathChanges(paths)
     return true
 })
 
@@ -1190,7 +1258,7 @@ const handleRemoveComponent = recordCanvasEdit((id) => {
             item.type === 'connectionLine' && (item.fromId === id || item.toId === id)
     )
 
-    // 连着被删站点的 AGV 路径也必须一并删除
+    // 连着被删站点或端口的 AGV 路径也一并删除
     const orphanAGVPaths = placedComponents.value.filter(
         (item) =>
             item.type === 'AGVpath' && (item.fromId === id || item.toId === id)

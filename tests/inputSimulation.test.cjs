@@ -16,13 +16,13 @@ const rectangularWall = vm.runInNewContext(read('utils/rectangularWall.js').repl
 const componentAppearance = vm.runInNewContext(read('utils/componentAppearance.js').replace(/^import .*;\r?$/gm, '').replace(/export const /g, 'const ') +
     '\n;({RESIZABLE_COMPONENT_TYPES,RESIZABLE_COMPONENT_TYPES_WITHOUT_PORTS,RECTANGULAR_OBSTACLE_TYPE,CIRCULAR_OBSTACLE_TYPE,getCircleRadius})', {...triangle, ...rectangularWall});
 const stations = vm.runInNewContext(read('utils/stations.js').replace(/^import .*;\r?$/gm, '').replace(/export const /g, 'const ') +
-    '\n;({getComponentCenter,getComponentFootprint,getComponentBounds,getComponentQuarterTurns})', {...triangle, ...componentAppearance, ...rectangularWall});
-const getComponentPortPosition = vm.runInNewContext(read('utils/componentPorts.js').replace(/^import .*;\r?$/gm, '')
-    .replace(/export function /g, 'function ') + '\n;getComponentPortPosition', {...stations, ...componentAppearance});
+    '\n;({getComponentCenter,getComponentFootprint,getComponentBounds,getComponentQuarterTurns,getStationType})', {...triangle, ...componentAppearance, ...rectangularWall});
+const componentPorts = vm.runInNewContext(read('utils/componentPorts.js').replace(/^import .*;\r?$/gm, '')
+    .replace(/export (const|function) /g, '$1 ') + '\n;({areComponentPortsEnabled,getComponentPorts,getComponentPortPosition})', {...stations, ...componentAppearance});
 const pathGeometry = vm.runInNewContext(read('utils/agvPath.js').replace(/export const /g, 'const ') +
-    '\n;({getPathParameters,pointOnPathSegment})');
+    '\n;({getAgvPathDirection,getPathParameters,pointOnPathSegment,getPathGeometryBounds})');
 const connection = vm.runInNewContext(read('utils/connectionLine.js').replace(/^import .*;\r?$/gm, '')
-    .replace(/export (const|function) /g, '$1 ') + '\n;({getConnectionGeometry,getPointOnConnection,DEFAULT_WORKPIECE_SPEED})', {...stations, ...componentAppearance, getComponentPortPosition, ...pathGeometry});
+    .replace(/export (const|function) /g, '$1 ') + '\n;({getConnectionGeometry,getPointOnConnection,DEFAULT_WORKPIECE_SPEED})', {...stations, ...componentAppearance, ...componentPorts, ...pathGeometry});
 const workstationProperties = vm.runInNewContext(read('utils/workstationProperties.js')
     .replace(/export (const|function) /g, '$1 ') + '\n;({WORKSTATION_PROPERTY_DEFAULTS,PARALLEL_WORKSTATION_PROPERTY_DEFAULTS,isValidWorkstationProperty,isValidParallelWorkstationProperty,ensureParallelWorkstationEquipment})');
 const assemblyRecipes = vm.runInNewContext(read('utils/assemblyRecipes.js').replace(/export (const|function) /g, '$1 ') +
@@ -31,6 +31,21 @@ const disassemblyRecipes = vm.runInNewContext(read('utils/disassemblyRecipes.js'
     '\n;({findDisassemblyRecipe,getDisassemblyUnitCount})');
 const bufferProperties = vm.runInNewContext(read('utils/bufferProperties.js').replace(/export (const|function) /g, '$1 ') +
     '\n;({getBufferProperty})');
+const agvConfiguration = vm.runInNewContext(read('utils/agvConfiguration.js')
+    .replace(/^import .*;\r?$/gm, '').replace(/export (const|function) /g, '$1 ') +
+    '\n;({findAgvConfiguration,getAgvParkingLayout,getAgvType})', stations);
+const agvNetwork = vm.runInNewContext(read('utils/agvNetwork.js')
+    .replace(/^import .*;\r?$/gm, '').replace(/export function /g, 'function ') +
+    '\n;({getAgvEndpointId,getAgvNetwork,getShortestAgvRoutes,getShortestAgvPath,getAgvRouteSegments})', {...pathGeometry, ...componentPorts});
+const footprintsOverlap = vm.runInNewContext(read('utils/componentCollision.js')
+    .replace(/^import .*;\r?$/gm, '').replace(/export function /g, 'function ') + '\n;footprintsOverlap');
+const agvTraffic = vm.runInNewContext(read('utils/agvTraffic.js')
+    .replace(/^import .*;\r?$/gm, '').replace(/export function /g, 'function ') +
+    '\n;({getAgvFootprint,getAgvDepartureTime,getAgvParkingApproaches,getAgvParkingPaths,getAgvRoadOutsideParking,getAgvTravelRoute,getAgvTravelWindows})',
+    {...pathGeometry, footprintsOverlap});
+const createAgvSimulation = vm.runInNewContext(read('utils/agvSimulation.js')
+    .replace(/^import .*;\r?$/gm, '').replace('export function ', 'function ') + '\n;createAgvSimulation',
+    {...stations, ...agvConfiguration, ...agvNetwork, ...agvTraffic, ...pathGeometry, ...connection});
 const {createInputSimulation} = vm.runInNewContext(read('utils/inputSimulation.js')
     .replace(/^import .*;\r?$/gm, '').replace('export function ', 'function ') + '\n;({createInputSimulation})', {
     ...rules,
@@ -40,6 +55,7 @@ const {createInputSimulation} = vm.runInNewContext(read('utils/inputSimulation.j
     ...disassemblyRecipes,
     ...bufferProperties,
     ...stations,
+    createAgvSimulation,
     DEFAULT_COMPONENT_SIZES: {systemInput: {width: 3, height: 3}},
     getComponentLabel: input => `${input.name}${input.index}`,
 });
@@ -169,6 +185,46 @@ const output = (overrides = {}) => ({id: 'out', type: 'systemOutput', x: 10, y: 
     ...centerPorts, ...overrides});
 const line = (overrides = {}) => ({id: 'line', type: 'connectionLine', fromId: 'a', toId: 'out', workpieceSpeed: 2, ...overrides});
 const near = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-8, `${actual} != ${expected}`);
+
+test('disabling a conveyor port blocks new transfers while leaving in-flight workpieces on their route', () => {
+    const simulation = createInputSimulation();
+    const source = input('a', {x: 0, y: 0, generationInterval: 1, maxOutputCount: 3});
+    const destination = output({x: 10, y: 0, agvPortsEnabled: true});
+    const model = [source, destination, line({workpieceSpeed: 10})];
+    simulation.advanceTo(500, model);
+    assert.equal(simulation.workpieces[0].status, 'moving');
+
+    destination.conveyorPortsEnabled = false;
+    simulation.advanceTo(1000, model);
+    const [first, second] = simulation.workpieces;
+    assert.equal(first.status, 'completed');
+    assert.equal(second.attachedComponentId, source.id);
+
+    destination.conveyorPortsEnabled = true;
+    simulation.advanceTo(3000, model);
+    assert.equal(simulation.workpieces[2].attachedComponentId, destination.id);
+    assert.equal(simulation.workpieces[2].status, 'completed');
+});
+
+test('a workpiece wider than the displayed conveyor travels along its centerline', () => {
+    const simulation = createInputSimulation();
+    const source = input('a', {
+        x: 0, y: 0, maxOutputCount: 1, workpieceDisplayMode: 'actual',
+        inputRuleRows: [{partType: 'A', length: 2000, width: 1000, relativeWeight: 100}],
+    });
+    const destination = output({x: 10, y: 0});
+    const belt = line({conveyorWidth: 0.1, workpieceSpeed: 2});
+    const model = [source, destination, belt];
+    simulation.advanceTo(2500, model);
+    const [part] = simulation.workpieces;
+    assert.equal(part.status, 'moving');
+    assert.ok(part.height > belt.conveyorWidth);
+    near(part.position.x, 6.5);
+    near(part.position.y, 1.5);
+    simulation.advanceTo(5000, model);
+    assert.equal(part.attachedComponentId, destination.id);
+    assert.equal(part.status, 'completed');
+});
 
 const bufferStation = (overrides = {}) => ({...output({x: 10, y: 0}), id: 'buffer', type: 'buffer', ...overrides});
 
@@ -424,6 +480,216 @@ const productionLine = (machineProperties = {}, sourceProperties = {}) => [
     line({toId: 'machine', workpieceSpeed: 10}),
     line({id: 'next', fromId: 'machine', workpieceSpeed: 10}),
 ];
+
+function agvScenario(timing, overrides = {}, sourceProperties = {}) {
+    const station = (id, stationType, x, y) => ({id, type: 'node', stationType, x, y, width: 3, height: 3});
+    const sourceId = timing === 'before-exit' ? 'a' : 'machine';
+    const parking = station('home', 'parking', sourceId === 'a' ? -10 : 0, 0);
+    const pickup = {id: sourceId, port: 'agvUnloadPoint', x: sourceId === 'a' ? 0 : 10, y: 0};
+    const dropoff = {id: 'out', port: 'agvLoadPoint', x: pickup.x, y: 12};
+    const junction = station('junction', 'junction', (pickup.x + dropoff.x) / 2, 6);
+    const path = (id, from, to, waypoints = []) => ({id, type: 'AGVpath', fromId: from.id, toId: to.id,
+        fromPort: from.port, toPort: to.port,
+        nodes: [from, ...waypoints, to].map(({x, y}) => ({x, y}))});
+    const call = {timing, rows: [{sourceId, destinationId: 'out',
+        partType: 'Part1', partName: '零件', agvType: '叉车', loadingTime: 2, unloadingTime: 3, ...overrides}]};
+    const model = productionLine(timing !== 'before-exit' ? {agvCall: call} : {},
+        {...(timing === 'before-exit' ? {agvCall: call} : {}), ...sourceProperties});
+    const source = model.find(item => item.id === sourceId);
+    Object.assign(source, {agvPortsEnabled: true, agvUnloadPoint: {x: -1.5, y: -1.5}});
+    Object.assign(model.find(item => item.id === 'out'), {
+        x: dropoff.x, y: 9, loadPoint: {x: 0, y: 1}, agvPortsEnabled: true, agvLoadPoint: {x: -1.5, y: 1.5},
+    });
+    model.push(parking, junction,
+        path('dispatch', parking, pickup), path('detour', pickup, dropoff, [{x: pickup.x + 8, y: 6}]),
+        path('short-1', pickup, junction), path('short-2', junction, dropoff), path('return', dropoff, parking),
+        {id: 'fleet', type: 'AGVconfiguration', agvRows: [
+            {stationId: parking.id, count: 2, agvType: '叉车', emptySpeed: 5, loadedSpeed: 2},
+        ]});
+    return model;
+}
+
+test('before-entry calls at the line endpoint and transports the same part by the shortest route', () => {
+    const simulation = createInputSimulation();
+    const model = agvScenario('before-entry');
+    const advance = time => simulation.advanceTo(time, model);
+    advance(999);
+    assert.ok(simulation.agvs.every(vehicle => vehicle.phase === 'idle'));
+    const part = simulation.workpieces[0];
+    advance(1000);
+    assert.equal(part.status, 'agv-waiting-line');
+    assert.equal(part.attachedComponentId, 'line');
+    near(part.position.x, 11.5);
+    assert.equal(part.arrivedAt, undefined);
+    const [leftVehicle, rightVehicle] = simulation.agvs;
+    assert.equal(rightVehicle.phase, 'to-pickup');
+    assert.equal(leftVehicle.phase, 'idle');
+    near(rightVehicle.x, rightVehicle.berth.x);
+    advance(1100);
+    near(rightVehicle.x, rightVehicle.berth.x + 0.5);
+    assert.ok(rightVehicle.x < 1.5);
+    advance(2850);
+    assert.equal(rightVehicle.phase, 'loading');
+    near(rightVehicle.x, 10);
+    near(rightVehicle.y, 0);
+    assert.equal(part.status, 'agv-waiting-line');
+    advance(4850);
+    assert.equal(part.status, 'on-agv');
+    assert.equal(part.attachedComponentId, rightVehicle.id);
+    near(part.width, part.actualLength);
+    advance(7850);
+    near(rightVehicle.y, 6);
+    near(part.position.x, rightVehicle.x);
+    near(part.position.y, rightVehicle.y);
+    advance(10850);
+    assert.equal(rightVehicle.phase, 'unloading');
+    near(rightVehicle.x, 10);
+    near(rightVehicle.y, 12);
+    assert.equal(part.status, 'on-agv');
+    advance(13850);
+    assert.equal(part.status, 'completed');
+    assert.equal(part.attachedComponentId, 'out');
+    assert.equal(rightVehicle.phase, 'returning');
+    assert.equal(simulation.isComplete(), false);
+    advance(18000);
+    assert.equal(rightVehicle.phase, 'idle');
+    near(rightVehicle.x, rightVehicle.berth.x);
+    assert.equal(simulation.isComplete(), true);
+    simulation.reset();
+    assert.equal(simulation.agvs.length, 0);
+    assert.equal(simulation.workpieces.length, 0);
+});
+
+test('AGVs follow the original rounded geometry in reverse and traverse bidirectional paths from either end', () => {
+    const model = agvScenario('before-entry');
+    const reversed = model.find(item => item.id === 'short-1');
+    Object.assign(reversed, {
+        fromId: 'junction', fromPort: undefined, toId: 'machine', toPort: 'agvUnloadPoint', travelDirection: 'reverse',
+        nodes: [{x: 10, y: 6}, {x: 12, y: 6}, {x: 12, y: 0}, {x: 10, y: 0}],
+        cornerRadii: [1, 1],
+    });
+    const twoWay = model.find(item => item.id === 'short-2');
+    Object.assign(twoWay, {
+        fromId: 'out', fromPort: 'agvLoadPoint', toId: 'junction', toPort: undefined, travelDirection: 'bidirectional',
+    });
+    twoWay.nodes.reverse();
+
+    const simulation = createInputSimulation();
+    simulation.advanceTo(4850 + (1 + Math.PI / 4) * 500, model);
+    const vehicle = simulation.agvs[1];
+    assert.equal(vehicle.phase, 'to-dropoff');
+    near(vehicle.x, 11 + Math.SQRT1_2);
+    near(vehicle.y, 1 - Math.SQRT1_2);
+    near(vehicle.angle, 45);
+    assert.equal(simulation.workpieces[0].status, 'on-agv');
+
+    simulation.advanceTo(4850 + (9 + Math.PI) * 500, model);
+    near(vehicle.x, 10);
+    near(vehicle.y, 9);
+    near(vehicle.angle, 90);
+    simulation.advanceTo(22000, model);
+    assert.equal(vehicle.phase, 'idle');
+    assert.equal(simulation.workpieces[0].status, 'completed');
+});
+
+test('AGV rules distinguish after-entry, before-exit and after-exit in the production timeline', () => {
+    for (const [timing, at, attachment] of [
+        ['after-entry', 1000, 'machine'],
+        ['before-exit', 0, 'a'],
+        ['after-exit', 6000, 'next'],
+    ]) {
+        const simulation = createInputSimulation();
+        const model = agvScenario(timing);
+        if (at) {
+            simulation.advanceTo(at - 1, model);
+            assert.ok(simulation.agvs.every(vehicle => vehicle.phase === 'idle'));
+        }
+        simulation.advanceTo(at, model);
+        assert.equal(simulation.agvs[1].phase, 'to-pickup');
+        const part = simulation.workpieces[0];
+        assert.equal(part.attachedComponentId, attachment);
+        assert.equal(part.status, timing === 'after-exit' ? 'agv-waiting-line' : 'agv-waiting');
+        if (timing === 'after-exit') near(part.distanceTravelled, 0);
+        if (timing === 'after-entry') assert.equal(part.processingStartedAt, undefined);
+    }
+});
+
+test('AGV rules with unmatched cargo or vehicles leave normal production running', () => {
+    for (const overrides of [{partType: 'Part2'}, {partName: '另一个零件'}, {agvType: '牵引车'}]) {
+        const simulation = createInputSimulation();
+        simulation.advanceTo(30000, agvScenario('before-entry', overrides));
+        assert.ok(simulation.agvs.every(vehicle => vehicle.phase === 'idle'));
+        assert.equal(simulation.workpieces[0].status, 'completed');
+        assert.equal(simulation.workpieces[0].arrivedAt, 7);
+    }
+});
+
+test('AGV dispatch requires a directed return route and generation is not a before-entry event', () => {
+    const withoutReturn = agvScenario('before-entry').filter(item => item.id !== 'return');
+    const inputOnlyRule = agvScenario('before-exit');
+    inputOnlyRule[0].agvCall.timing = 'before-entry';
+    for (const model of [withoutReturn, inputOnlyRule]) {
+        const simulation = createInputSimulation();
+        simulation.advanceTo(30000, model);
+        assert.ok(simulation.agvs.every(vehicle => vehicle.phase === 'idle'));
+        assert.equal(simulation.workpieces[0].status, 'completed');
+    }
+});
+
+test('AGV dispatch needs enabled and correctly connected source unloading and destination loading ports', () => {
+    const disabled = agvScenario('before-entry');
+    disabled.find(item => item.id === 'out').agvPortsEnabled = false;
+    const disconnected = agvScenario('before-entry');
+    for (const path of disconnected.filter(item => item.id === 'short-1' || item.id === 'detour')) {
+        path.fromPort = 'agvLoadPoint';
+    }
+    for (const model of [disabled, disconnected]) {
+        const simulation = createInputSimulation();
+        simulation.advanceTo(30000, model);
+        assert.ok(simulation.agvs.every(vehicle => vehicle.phase === 'idle'));
+        assert.equal(simulation.workpieces[0].status, 'completed');
+        assert.equal(simulation.workpieces[0].arrivedAt, 7);
+    }
+});
+
+test('two idle AGVs receive back-to-back jobs and share the road without overlapping', () => {
+    const simulation = createInputSimulation();
+    const model = agvScenario('before-exit', {}, {maxOutputCount: 2, generationInterval: 1});
+    simulation.advanceTo(1000, model);
+    assert.equal(simulation.agvs.filter(vehicle => vehicle.phase !== 'idle').length, 2);
+    assert.ok(simulation.workpieces.every(part => part.status === 'agv-waiting'));
+    const [secondVehicle, firstVehicle] = simulation.agvs;
+    let departedBeforeFirstReturned = false;
+    for (let at = 1000; at <= 42000; at += 20) {
+        simulation.advanceTo(at, model);
+        if (secondVehicle.phase === 'to-pickup' && firstVehicle.phase !== 'idle') departedBeforeFirstReturned = true;
+        const [a, b] = simulation.agvs.map(vehicle => agvTraffic.getAgvFootprint(vehicle, vehicle));
+        assert.equal(footprintsOverlap(a, b), false, `AGVs overlap at ${at} ms`);
+    }
+    assert.equal(departedBeforeFirstReturned, true);
+    assert.ok(simulation.workpieces.every(part => part.status === 'completed'));
+    assert.equal(simulation.isComplete(), true);
+    const catchUp = createInputSimulation();
+    catchUp.advanceTo(42000, model);
+    assert.deepEqual(Array.from(catchUp.workpieces, part => part.arrivedAt),
+        Array.from(simulation.workpieces, part => part.arrivedAt));
+});
+
+test('AGVs in a two-by-two parking layout can maneuver out and return to their own berths', () => {
+    const simulation = createInputSimulation();
+    const model = agvScenario('before-exit', {}, {maxOutputCount: 4, generationInterval: 1});
+    model.find(item => item.id === 'fleet').agvRows[0].count = 4;
+    simulation.advanceTo(3000, model);
+    assert.ok(simulation.agvs.filter(vehicle => vehicle.phase !== 'idle').length >= 2);
+    simulation.advanceTo(60000, model);
+    assert.equal(simulation.workpieces.filter(part => part.status === 'completed').length, 4);
+    for (const vehicle of simulation.agvs) {
+        assert.equal(vehicle.phase, 'idle');
+        near(vehicle.x, vehicle.berth.x);
+        near(vehicle.y, vehicle.berth.y);
+    }
+    assert.equal(simulation.isComplete(), true);
+});
 
 function assemblyLine(recipes, mode = 'parts') {
     return [

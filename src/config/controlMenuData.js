@@ -18,7 +18,7 @@ export const menuControls = {
         {id: 6, name: "装配站", icon: "/src/assets/icons/assemblyWorkstation.svg", type: "assemblyWorkstation"},
         {id: 7, name: "拆卸站", icon: "/src/assets/icons/disassemblyWorkstation.svg", type: "disassemblyWorkstation"},
         {id: 8, name: "缓冲区", icon: "/src/assets/icons/buffer.svg", type: "buffer"},
-        {id: 9, name: "连接线", icon: "/src/assets/icons/connectionLine.svg", type: "connectionLine"}
+        {id: 9, name: "传送带", icon: "/src/assets/icons/connectionLine.svg", type: "connectionLine"}
     ],
     logistics: [
         {id: 1, name: "AGV配置", icon: "/src/assets/icons/AGVconfiguration.svg", type: "AGVconfiguration"},
