@@ -205,14 +205,23 @@
                 <p v-if="bomError" class="rule-error" role="alert">{{ bomError }}</p>
             </template>
 
+            <form v-else-if="isConnectionSegmentEditor" id="connection-segment-form" class="numeric-dialog-form"
+                  @submit.prevent="saveConnectionSegment">
+                <label for="connection-length">长度（米）</label>
+                <input ref="initialNumericInput" id="connection-length" v-model.number="segmentDraft.length" type="number" step="0.01" min="0" required
+                       @blur="segmentDraft.length = roundRouteParameter(segmentDraft.length)"/>
+                <label for="connection-angle">角度（度）</label>
+                <input id="connection-angle" v-model.number="segmentDraft.angle" type="number" step="0.01" min="-360" max="360" required
+                       @blur="segmentDraft.angle = roundRouteParameter(segmentDraft.angle)"/>
+            </form>
             <form v-else-if="isConnectionRadiusEditor" id="connection-radius-form" class="numeric-dialog-form"
                   @submit.prevent="saveConnectionRadius">
                 <label for="connection-radius">半径（米）</label>
                 <input ref="initialNumericInput" id="connection-radius" v-model.number="radiusDraft" type="number"
-                       step="any" min="0" :max="connectionCorner?.maxRadius" required
+                       step="0.01" min="0" :max="radiusMaximum" required @blur="radiusDraft = roundRouteParameter(radiusDraft)"
                        aria-describedby="connection-radius-range"/>
                 <p id="connection-radius-range" v-if="connectionCorner">
-                    范围 0 至 {{ connectionCorner.maxRadius }} 米。输入 0 恢复为拐点。
+                    范围 0 至 {{ radiusMaximum }} 米。输入 0 恢复为拐点。
                 </p>
                 <p id="connection-radius-range" v-else>当前拐点已不可用。</p>
             </form>
@@ -270,6 +279,10 @@
                     <button type="button" @click="addMaterialRow">增加行</button>
                     <button type="button" :disabled="selectedMaterialRow === null" @click="deleteMaterialRow">删除行</button>
                     <button type="button" class="save-button" :disabled="!!bomError" @click="saveBomRecipe">确定</button>
+                    <button type="button" @click="emit('close')">取消</button>
+                </template>
+                <template v-else-if="isConnectionSegmentEditor">
+                    <button type="submit" form="connection-segment-form" class="save-button" :disabled="!segmentValid">确定</button>
                     <button type="button" @click="emit('close')">取消</button>
                 </template>
                 <template v-else-if="isConnectionRadiusEditor || isFiniteCanvasEditor">
@@ -351,6 +364,7 @@ const props = defineProps({
     disassemblyRecipe: {type: Object, default: null},
     disassemblyMode: {type: String, default: 'parts'},
     connectionCorner: {type: Object, default: null},
+    connectionSegment: {type: Object, default: null},
     canvasSize: {type: Object, default: null},
     minimumCanvasSize: {type: Object, default: undefined},
     validateTriangle: {type: Function, default: null},
@@ -397,13 +411,25 @@ function saveTriangleDefinition() {
     emit('save', {itemId: props.item.id, dialogType: props.dialogType, triangleVertices: triangleSolution.value.vertices});
 }
 const initialNumericInput = ref(null);
-const radiusDraft = ref(props.connectionCorner?.radius ?? '');
+const isConnectionSegmentEditor = computed(() => props.dialogType === 'connection-segment');
+const roundRouteParameter = value => Number.isFinite(value) ? Number(value.toFixed(2)) : value;
+const segmentDraft = reactive({length: roundRouteParameter(props.connectionSegment?.length) ?? '', angle: roundRouteParameter(props.connectionSegment?.angle) ?? ''});
+const segmentValid = computed(() => !!props.connectionSegment && Number.isFinite(segmentDraft.length) && segmentDraft.length >= 0 &&
+    Number.isFinite(segmentDraft.angle) && Math.abs(segmentDraft.angle) <= 360);
+function saveConnectionSegment() {
+    if (!segmentValid.value) return;
+    emit('save', {itemId: props.item.id, dialogType: props.dialogType,
+        properties: {connectionSegment: {index: props.connectionSegment.index,
+            length: roundRouteParameter(segmentDraft.length), angle: roundRouteParameter(segmentDraft.angle)}}});
+}
+const radiusMaximum = computed(() => Math.floor((props.connectionCorner?.maxRadius ?? 0) * 100) / 100);
+const radiusDraft = ref(props.connectionCorner ? Math.min(roundRouteParameter(props.connectionCorner.radius), radiusMaximum.value) : '');
 const radiusValid = computed(() => Number.isFinite(radiusDraft.value) && radiusDraft.value >= 0 &&
-    radiusDraft.value <= (props.connectionCorner?.maxRadius ?? -1));
+    radiusDraft.value <= radiusMaximum.value);
 
 function saveConnectionRadius() {
     if (!radiusValid.value) return;
-    emit('save', {itemId: props.item.id, dialogType: props.dialogType, radius: radiusDraft.value});
+    emit('save', {itemId: props.item.id, dialogType: props.dialogType, radius: roundRouteParameter(radiusDraft.value)});
 }
 
 const canvasSizeDraft = reactive({length: props.canvasSize?.length ?? '', width: props.canvasSize?.width ?? ''});
@@ -419,7 +445,9 @@ const activeDialogIcon = computed(() => {
     if (isWallExitEditor.value) return wallIcon;
     if (isTriangleEditor.value) return triangleIcon;
     if (isFiniteCanvasEditor.value) return canvasIcon;
-    if (isConnectionRadiusEditor.value) return props.item.icon || connectionIcon;
+    if (isConnectionSegmentEditor.value || isConnectionRadiusEditor.value) {
+        return props.item?.type === 'connectionLine' ? connectionIcon : props.item?.icon || connectionIcon;
+    }
     if (isDisassemblyEditor.value) return disassemblyIcon;
     if (isAssemblyEditor.value) return assemblyIcon;
     return dialogDefinition.value?.icon || dialogIcon;
@@ -428,13 +456,17 @@ const originalRecipe = isDisassemblyEditor.value ? props.disassemblyRecipe : pro
 const durationField = isDisassemblyEditor.value ? 'disassemblyTime' : 'assemblyTime';
 const dialogTitle = computed(() => {
     if (props.title) return props.title;
+    if (isConnectionSegmentEditor.value || isConnectionRadiusEditor.value) {
+        const row = isConnectionSegmentEditor.value ? props.connectionSegment : props.connectionCorner;
+        const sequence = row ? row.index * 2 + (isConnectionSegmentEditor.value ? 1 : 2) : null;
+        return `${getComponentLabel(props.item)}${sequence === null ? '' : ` · 序号${sequence}`} · 参数设置`;
+    }
     if (isShortcutEditor.value) return '快捷键设置';
     if (isExitPrompt.value) return '退出提示';
     if (isAgvRouteEditor.value) return '新增AGV路线';
     if (isWallExitEditor.value) return getComponentLabel(props.item) + ' · 编辑出口';
     if (isTriangleEditor.value) return `${getComponentLabel(props.item)} · 定义三角形`;
     if (isFiniteCanvasEditor.value) return '有限画布';
-    if (isConnectionRadiusEditor.value) return `${getComponentLabel(props.item)} · 编辑圆弧半径`;
     if (isBomEditor.value) {
         const title = isDisassemblyEditor.value ? '拆卸 BOM 清单' : 'BOM清单';
         return `${title} · ${originalRecipe ? '编辑行' : '增加行'}`;
@@ -681,6 +713,7 @@ function saveCustomRoute() {
 const editorSizes = {
     'triangle-definition': [560, 370],
     'connection-radius': [440, 260],
+    'connection-segment': [440, 300],
     'finite-canvas': [440, 260],
     'wall-exits': [680, 420],
     'shortcut-settings': [480, 260],

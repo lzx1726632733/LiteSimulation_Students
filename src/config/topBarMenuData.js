@@ -12,7 +12,13 @@ export const topBarMenus = [
       { id: 'save',        label: '保存' },
       { id: 'save-as',     label: '另存为' },
       { id: 'close-model', label: '关闭当前模型',   dividerBefore: true },
-      { id: 'shortcut-settings', label: '快捷键设置', dividerBefore: true },
+    ],
+  },
+  {
+    id: 'options',
+    label: '选项',
+    items: [
+      { id: 'settings', label: '设置' },
     ],
   },
   {
@@ -21,7 +27,7 @@ export const topBarMenus = [
     items: [
       { id: 'view-api',  label: '查看 API' },
       { id: 'demo',      label: '查看例程 Demo' },
-      { id: 'about',     label: '关于 Litesimulation', dividerBefore: true },
+      { id: 'about',     label: '关于 FactoryDynamics', dividerBefore: true },
     ],
   },
 ]

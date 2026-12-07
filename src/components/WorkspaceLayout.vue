@@ -1,5 +1,5 @@
 <template>
-    <div class="workspace-layout">
+    <div v-show="active" class="workspace-layout">
         <!-- 左侧资源面板 -->
         <div class="left-panel panel-box" :style="{ width: leftPanelWidth + 'px' }"
              data-workspace-panel="model-tree" role="region" aria-label="模型树" tabindex="0" @pointerdown="focusPanel">
@@ -74,6 +74,7 @@
             <div class="canvas-panel panel-box" data-workspace-panel="canvas"
                  role="region" aria-label="画布" tabindex="-1" @pointerdown="focusPanel">
                 <DesignCanvas
+                    :active="active"
                     ref="designCanvas"
                     :activeControl="activeControl"  tips="父组件调用子组件时顺便传参"
                     :placedComponents="placedComponents"
@@ -135,14 +136,14 @@
             />
         </div>
     </div>
-    <ComponentPropertiesDialog v-if="componentPropertiesDraft" ref="componentPropertiesDialog"
+    <ComponentPropertiesDialog v-if="active && componentPropertiesDraft" ref="componentPropertiesDialog"
                                :key="componentPropertiesDraft.id" :item="componentPropertiesDraft"
                                :placed-components="placedComponents" :has-basic-changes="hasBasicPropertyChanges"
                                :has-pending-editor="!!activeDialog?.componentDraft"
                                :apply-draft="applyComponentProperties"
                                @close="closeComponentProperties" @open-dialog="openComponentPropertyEditor"
                                @edit-basic="stageComponentProperties"/>
-    <Dialog v-if="activeDialog && (dialogItem || activeDialog.dialogType === 'finite-canvas')"
+    <Dialog v-if="active && activeDialog && (dialogItem || activeDialog.dialogType === 'finite-canvas')"
             :key="activeDialog.key"
             :item="dialogItem" :dialog-type="activeDialog.dialogType"
             :assembly-recipe="activeDialog.dialogType === 'assembly-recipe' ? activeDialog.recipe : null"
@@ -151,6 +152,7 @@
             :disassembly-recipe="activeDialog.dialogType === 'disassembly-recipe' ? activeDialog.recipe : null"
             :disassembly-mode="activeDialog.mode"
             :connection-corner="dialogConnectionCorner"
+            :connection-segment="activeDialog.segment"
             :canvas-size="activeDialog.canvasSize"
             :minimum-canvas-size="activeDialog.dialogType === 'finite-canvas' ? minimumCanvasSize : undefined"
             :validate-triangle="getTriangleDefinitionError"
@@ -191,6 +193,7 @@ import {getWallSettings, getWallValidationError, RECTANGULAR_WALL_TYPE} from '..
 import {hasWallRouteCollision} from '../utils/wallRoutes.js'
 
 const vBootstrapTooltip = createBootstrapTooltipDirective()
+const props = defineProps({active: {type: Boolean, default: true}})
 
 // 定义 emit
 const emit = defineEmits(['placement-done', 'simulation-status-change'])
@@ -511,6 +514,12 @@ const dialogConnectionCorner = computed(() => activeDialog.value?.dialogType ===
 const openDialog = ({itemId, dialogType, rowIndex = null, editMode, componentDraft = false}) => {
     const item = componentDraft ? componentPropertiesDraft.value : placedComponents.value.find(component => component.id === itemId)
     if (!item || item.id !== itemId) return
+    if (dialogType === 'connection-segment') {
+        const segment = getEditableRouteGeometry(item, placedComponents.value)?.rows.find(row => row.type === 'Line' && row.index === rowIndex)
+        if (!segment) return
+        activeDialog.value = {itemId, dialogType, rowIndex, segment, key: ++nextDialogKey}
+        return
+    }
     if (dialogType === 'connection-radius') {
         if (!findConnectionCorner(item, rowIndex)) return
         activeDialog.value = {itemId, dialogType, rowIndex, key: ++nextDialogKey}
@@ -932,7 +941,7 @@ const handleUpdateComponentPosition = recordCanvasEdit(({id, x, y, nodes, connec
         const waypoints = target.waypoints.map((waypoint, i) => i === index ? point : waypoint)
         if (canvasBoundary.value && !fitsCanvasBounds(getCanvasItemBounds({...target, waypoints}), canvasBoundary.value)) return
         const radii = target.cornerRadii ?? []
-        const proposed = {...target, waypoints, cornerRadii: waypoints.map((_, i) => i === index ? 0 : radii[i] ?? 0)}
+        const proposed = {...target, waypoints, cornerRadii: waypoints.map((_, i) => radii[i] ?? 0)}
         if (!routeChangesAreClear(proposed)) return
         target.waypoints = waypoints
         target.cornerRadii = getConnectionGeometry(proposed, placedComponents.value)?.cornerRadii ?? proposed.cornerRadii
@@ -1302,6 +1311,7 @@ const removeSelectedComponents = recordCanvasEdit(() => {
 
 // 键盘删除：选中控件后按 Delete 删除该控件
 const handleKeyDown = (e) => {
+    if (!props.active) return
     if (e.key !== 'Delete') return
 
     // 正在输入框中编辑时不触发删除

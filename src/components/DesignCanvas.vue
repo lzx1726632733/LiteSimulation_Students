@@ -21,7 +21,7 @@
                 @wheel.prevent="handleWheel"
                 @auxclick.prevent
                 @contextmenu="handleCanvasContextMenu"
-                @dblclick="handleDoubleClick"
+                @click="handleCanvasClick"
             ></canvas>
             <span ref="workpieceTooltipAnchor" class="workpiece-tooltip-anchor" aria-hidden="true"></span>
             <!--
@@ -102,6 +102,7 @@ import {hasWallRouteCollision} from "../utils/wallRoutes.js";
 
 // 定义 props
 const props = defineProps({
+    active: {type: Boolean, default: true},
     activeControl: {
         type: Object,
         default: null,
@@ -1803,6 +1804,37 @@ const createAGVPath = (end) => {
     drawGrid();
 };
 
+let clickStart = null;
+let previousCanvasClick = null;
+
+const getClickTarget = (e) => {
+    if (props.activeControl && props.activeControl.type !== "select") return null;
+    const pos = getCanvasMousePosition(e);
+    const label = hitTestLabel(pos.x, pos.y);
+    if (label) return `label:${label.id}`;
+    const component = hitTestComponent(pos.x, pos.y);
+    return component ? `component:${component.id}` : null;
+};
+
+const handleCanvasClick = (e) => {
+    const start = clickStart;
+    clickStart = null;
+    const target = getClickTarget(e);
+    // 只统计按下时就已存在的控件，放置、空白点击和拖动都不参与双击。
+    if (e.button !== 0 || !start?.target || start.target !== target ||
+        Math.hypot(e.clientX - start.x, e.clientY - start.y) > 4) {
+        previousCanvasClick = null;
+        return;
+    }
+    // detail 沿用系统的连续点击时间判断，但两次点击必须命中同一控件。
+    if (e.detail > 1 && previousCanvasClick === target) {
+        previousCanvasClick = null;
+        handleDoubleClick(e);
+    } else {
+        previousCanvasClick = target;
+    }
+};
+
 // 名称标签用于改名，生产组件本体用于打开属性窗口。
 const handleDoubleClick = (e) => {
     if (props.activeControl && props.activeControl.type !== "select") return;
@@ -2102,6 +2134,9 @@ const placeConnectionPoint = (position) => {
 
 // 鼠标事件处理
 const handleMouseDown = async (e) => {
+    clickStart = e.button === 0 && !editingId.value
+        ? {target: getClickTarget(e), x: e.clientX, y: e.clientY} : null;
+    if (!clickStart?.target) previousCanvasClick = null;
     clearWorkpieceHover();
     if (e.button === 2 && (connectionLineMode.value || agvPathMode.value)) {
         e.preventDefault();
@@ -2840,6 +2875,7 @@ watch(
 
 // 先取消框选或路径草稿，否则退出当前放置工具。
 const handleCanvasKeyDown = (e) => {
+    if (!props.active) return;
     if (e.key !== "Escape" || e.defaultPrevented) return;
     if (e.target?.closest?.("input, textarea, [contenteditable='true']")) return;
     if (selectionBox.value) {
@@ -2860,6 +2896,7 @@ const handleWindowBlur = () => {
 // 容器大小变化（包括侧栏/控制台拖动）只调整视口，不修改模型坐标。
 onMounted(() => {
     const resize = () => {
+        if (!canvasContainer.value.clientWidth || !canvasContainer.value.clientHeight) return;
         viewportWidth.value = Math.max(1, canvasContainer.value.clientWidth);
         viewportHeight.value = Math.max(1, canvasContainer.value.clientHeight);
         drawGrid();

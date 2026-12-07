@@ -4,7 +4,7 @@
         <!-- 左边图标按钮部分 -->
         <div class="topbar-left">
             <img class="logo" src="/src/assets/icons/logo.svg" alt="Logo"/>
-            <span class="name">LiteSimulation</span>
+            <span class="name">FactoryDynamics</span>
         </div>
 
         <!-- 中间菜单部分 -->
@@ -36,6 +36,16 @@
                         </li>
                     </template>
                 </ul>
+            </div>
+        </div>
+
+        <div class="model-tabs" aria-label="模型文件">
+            <div v-for="model in models" :key="model.id" class="model-tab"
+                 :class="{ active: activeModelId === model.id }">
+                <button type="button" class="model-tab-select" :aria-pressed="activeModelId === model.id"
+                        :title="model.name" @click="emit('select-model', model.id)">{{ model.name }}</button>
+                <button type="button" class="model-tab-close" :aria-label="`关闭 ${model.name}`"
+                        :title="`关闭 ${model.name}`" @click.stop="emit('close-model', model.id)">×</button>
             </div>
         </div>
 
@@ -76,7 +86,8 @@ import maximizeIcon from '@/assets/icons/maximizeWindow.svg'
 import restoreIcon from '@/assets/icons/restoreWindow.svg'
 import {topBarMenus} from '../config/topBarMenuData.js'
 
-const emit = defineEmits(['menu-action'])
+defineProps({models: {type: Array, default: () => []}, activeModelId: {type: Number, default: null}})
+const emit = defineEmits(['menu-action', 'select-model', 'close-model'])
 
 // 窗口是否处于最大化：决定按钮显示「最大化」还是「向下还原」
 const isMaximized = ref(false)
@@ -195,10 +206,10 @@ onUnmounted(() => {
 /* ── 中间菜单 ── */
 .topbar-center {
     display: flex;
-    flex: 1;
+    flex: 0 0 auto;
     height: 100%;
     align-items: center;
-    padding: 0 4px;
+    margin: 0 8px;
     /* 下拉菜单需要溢出显示，不要裁剪 */
     overflow: visible;
 }
@@ -211,7 +222,7 @@ onUnmounted(() => {
     align-items: center;
     -webkit-app-region: no-drag;
     /* 每个菜单项之间的间距 */
-    margin-left: 8px;
+    margin: 0 4px;
 }
 
 /* 顶栏菜单触发按钮 */
@@ -297,7 +308,63 @@ onUnmounted(() => {
 }
 
 /* ── 右侧窗口按钮 ── */
+.model-tabs {
+    display: flex;
+    flex: 1;
+    min-width: 0;
+    height: 100%;
+    gap: 0;
+    margin: 0;
+    overflow-x: auto;
+    scrollbar-width: thin;
+    -webkit-app-region: no-drag;
+}
+.model-tab {
+    display: flex;
+    align-items: center;
+    flex: 0 0 auto;
+    max-width: 200px;
+    height: 100%;
+    border: none;
+    border-right: 1px solid #e0e4e8;
+    border-radius: 0;
+    background: #f0f1f5;
+    color: #6b7280;
+    transition: background-color 0.15s, border-color 0.15s;
+}
+.model-tab-select {
+    height: 100%;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    padding: 4px 8px 4px 12px;
+    border: none;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+}
+.model-tab:hover { background: #e8eaf0; border-color: #c9d0d4; }
+.model-tab.active { background: #fff; color: #2566fd; border-color: #c9d0d4; box-shadow: inset 0 -2px #2566fd; }
+.model-tab-close {
+    flex-shrink: 0;
+    width: 20px;
+    height: 20px;
+    margin-right: 4px;
+    border: none;
+    border-radius: 0;
+    background: transparent;
+    color: #8a919d;
+    font-size: 18px;
+    line-height: 18px;
+    cursor: pointer;
+}
+.model-tab-close:hover { background: #e0e4e8; color: #374151; }
+.model-tab-select:focus-visible, .model-tab-close:focus-visible { outline: 2px solid #2566fd; outline-offset: -2px; }
 .topbar-right {
+    flex-shrink: 0;
     display: flex;
     height: 100%;
     align-items: center;

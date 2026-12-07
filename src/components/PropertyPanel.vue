@@ -155,47 +155,30 @@
                                 <th scope="col">序号</th>
                                 <th scope="col">类型</th>
                                 <th scope="col" title="长度、半径和画布坐标的单位均为米">物理参数</th>
-                                <th scope="col" title="正 X 方向为 0°，正 Y 方向为 90°">角度</th>
                             </tr>
                         </thead>
                         <tbody>
                             <tr v-for="(row, i) in connectionGeometry?.rows" :key="i"
-                                :class="{'connection-corner-row': row.type !== 'Line'}"
-                                :tabindex="row.type !== 'Line' ? 0 : undefined"
-                                :title="row.type !== 'Line' ? '双击编辑圆弧半径' : undefined"
-                                @dblclick="row.type !== 'Line' && openConnectionRadius(row)"
-                                @keydown.enter.self.prevent="row.type !== 'Line' && openConnectionRadius(row)">
+                                class="connection-corner-row" tabindex="0" title="点击编辑参数"
+                                @click="row.type === 'Line' ? openConnectionSegment(row) : openConnectionRadius(row)"
+                                @keydown.enter.self.prevent="row.type === 'Line' ? openConnectionSegment(row) : openConnectionRadius(row)"
+                                @keydown.space.self.prevent="row.type === 'Line' ? openConnectionSegment(row) : openConnectionRadius(row)">
                                 <td>{{ i + 1 }}</td>
                                 <td>{{ row.type }}</td>
                                 <template v-if="row.type === 'Line'">
-                                    <td v-for="field in ['length', 'angle']" :key="field"
-                                        :title="field === 'length' ? '双击编辑长度（米）' : '双击编辑角度（°）'"
-                                        :tabindex="isEditingConnectionCell(row, field) ? undefined : 0"
-                                        @dblclick="startConnectionCellEdit(row, field)"
-                                        @keydown.enter.self.prevent="startConnectionCellEdit(row, field)">
-                                        <input v-if="isEditingConnectionCell(row, field)" class="property-input connection-cell-input"
-                                               type="number" step="any" :min="field === 'angle' ? -360 : 0"
-                                               :max="field === 'angle' ? 360 : undefined" :value="connectionCellEdit.value"
-                                               :aria-label="field === 'length' ? '直线长度（米）' : '直线角度（°）'"
-                                               @vue:mounted="focusConnectionCell"
-                                               @input="connectionCellEdit.value = $event.target.value"
-                                               @blur="saveConnectionCellEdit"
-                                               @keydown.enter.stop.prevent="$event.target.blur()"
-                                               @keydown.esc.stop.prevent="connectionCellEdit = null"/>
-                                        <span v-else>{{ formatConnectionNumber(row[field]) }}{{ field === 'angle' ? '°' : '' }}</span>
+                                    <td>
+                                        长度：{{ formatConnectionNumber(row.length) }}m，角度：{{ formatConnectionNumber(row.angle) }}°
                                     </td>
                                 </template>
                                 <template v-else>
-                                    <td>{{ row.type === 'Arc' ? formatConnectionNumber(row.radius) : formatWaypoint(row.point) }}</td>
-                                    <td></td>
+                                    <td>{{ row.type === 'Arc' ? `圆角半径：${formatConnectionNumber(row.radius ?? 0)}m` : `坐标：${formatWaypoint(row.point)}，圆角半径：${formatConnectionNumber(row.radius ?? 0)}m` }}</td>
                                 </template>
                             </tr>
                         </tbody>
                         <tfoot v-if="connectionGeometry">
-                            <tr><th scope="row" colspan="2">总长</th><td colspan="2">{{ formatConnectionNumber(connectionGeometry.length) }} m</td></tr>
+                            <tr><th scope="row" colspan="2">总长</th><td>{{ formatConnectionNumber(connectionGeometry.length) }} m</td></tr>
                         </tfoot>
                     </table>
-                    <p v-if="connectionCellError" class="connection-edit-error" role="status">{{ connectionCellError }}</p>
                 </div>
                 <!-- 普通控件和站点：可编辑的中心点物理坐标 -->
                 <div v-else class="prop-section">
@@ -426,7 +409,7 @@ const connectionWorkpieceSpeed = computed(() => props.selectedItem?.workpieceSpe
 const conveyorWidth = computed(() => getConveyorWidth(props.selectedItem));
 const connectionEndpointOptions = [{value: 'to', label: '终点'}, {value: 'from', label: '起点'}];
 const connectionAffectedEndpoint = computed(() => props.selectedItem?.affectedEndpoint === 'from' ? 'from' : 'to');
-const formatConnectionNumber = value => Number(value.toFixed(4));
+const formatConnectionNumber = value => Number(value).toFixed(2);
 const formatWaypoint = point => '(' + formatConnectionNumber(point.x) + ', ' + formatConnectionNumber(point.y) + ')';
 const readConnectionNumber = value => String(value).trim() === '' ? NaN : Number(value);
 
@@ -442,45 +425,14 @@ const handleConnectionPropertyChange = (field, event) => {
     if (value !== current) emit('update-component-properties', {id: props.selectedItem.id, [field]: value});
 };
 
-const connectionCellEdit = ref(null);
-const connectionCellError = ref('');
-const isEditingConnectionCell = (row, field) => connectionCellEdit.value?.index === row.index && connectionCellEdit.value?.field === field;
-
-function startConnectionCellEdit(row, field) {
-    if (isEditingConnectionCell(row, field)) return;
-    connectionCellError.value = '';
-    connectionCellEdit.value = {id: props.selectedItem.id, index: row.index, field,
-        value: String(formatConnectionNumber(row[field])), initial: row[field]};
+function openConnectionSegment(row) {
+    emit('open-dialog', {itemId: props.selectedItem.id, dialogType: 'connection-segment', rowIndex: row.index});
 }
-
-const focusConnectionCell = ({el}) => {
-    el.focus();
-    el.select();
-};
-
-function saveConnectionCellEdit() {
-    const draft = connectionCellEdit.value;
-    if (!draft) return;
-    connectionCellEdit.value = null;
-    if (draft.id !== props.selectedItem?.id) return;
-    const value = readConnectionNumber(draft.value);
-    if (!Number.isFinite(value) || (draft.field === 'angle' ? Math.abs(value) > 360 : value < 0)) {
-        connectionCellError.value = draft.field === 'angle' ? '请输入 -360° 至 360° 的角度。' : '请输入大于或等于 0 的长度。';
-        return;
-    }
-    if (value === formatConnectionNumber(draft.initial)) return;
-    const {index, field} = draft;
-    emit('update-component-properties', {id: props.selectedItem.id, connectionSegment: {index, [field]: value}});
-}
-
 function openConnectionRadius(row) {
     emit('open-dialog', {itemId: props.selectedItem.id, dialogType: 'connection-radius', rowIndex: row.index});
 }
 
-watch(() => props.selectedItem?.id, () => {
-    connectionCellEdit.value = null;
-    connectionCellError.value = '';
-});
+
 
 const shadowColor = computed(() => props.selectedItem?.shadowColor || getDefaultShadowColor(props.selectedItem?.type));
 const pathWidthInMeters = computed(() => props.selectedItem ? Number(getPathWidth(props.selectedItem).toFixed(2)) : 1);
@@ -607,13 +559,13 @@ const handleShadowColorChange = (event) => {
 .wall-thickness-row select { flex: 1; min-width: 0; }
 .connection-table-title { margin-top: 8px; }
 .connection-table { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: 12px; color: #1f2937; }
-.connection-table th, .connection-table td { padding: 6px 4px; text-align: center; border: 1px solid #dbe2eb; overflow-wrap: anywhere; }
+.connection-table th, .connection-table td { padding: 6px 4px; text-align: center; border: 1px solid #dbe2eb; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .connection-table th, .connection-table tfoot td { background: #f3f6fa; font-weight: 600; }
 .connection-table th:nth-child(1) { width: 34px; }
 .connection-table th:nth-child(2) { width: 42px; }
-.connection-table th:nth-child(4) { width: 56px; }
+.connection-table th:nth-child(4) { width: 72px; }
 .connection-table td[tabindex], .connection-corner-row { cursor: pointer; }
-.connection-table td[tabindex]:hover, .connection-corner-row:hover { background: #eaf2ff; }
+.connection-table tbody tr:hover { background: #eaf2ff; }
 .connection-table .connection-cell-input { box-sizing: border-box; width: 100%; padding: 3px; }
 .connection-edit-error { margin: 0; color: #b91c1c; font-size: 12px; }
 
