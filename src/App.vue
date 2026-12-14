@@ -12,11 +12,10 @@ import { installShortcuts, loadShortcutBindings, saveShortcutBindings } from './
 // 引用，获取组件实例对象
 const workspaceRefs = shallowReactive(new Map())
 let nextModelId = 1
-const models = ref([{id: 1, name: '未命名1.fds', status: 'not-started'}])
+const models = ref([{id: 1, name: '未命名1.fds'}])
 const activeModelId = ref(1)
 const workspaceLayoutRef = computed(() => workspaceRefs.get(activeModelId.value))
 const activeControl = ref(null)
-const simulationStatus = computed(() => models.value.find(model => model.id === activeModelId.value)?.status ?? 'not-started')
 
 async function selectModel(id) {
   if (!models.value.some(model => model.id === id)) return
@@ -32,7 +31,7 @@ function createModel() {
   const usedNames = new Set(models.value.map(model => model.name))
   let number = 1
   while (usedNames.has(`未命名${number}.fds`)) number++
-  models.value.push({id, name: `未命名${number}.fds`, status: 'not-started'})
+  models.value.push({id, name: `未命名${number}.fds`})
   selectModel(id)
 }
 
@@ -123,9 +122,8 @@ const openShortcutSettings = () => {
         <TopToolbar ref="toolbarRef" @undo="undoCanvasEdit" @control-change="handleControlChange"/>
         <WorkspaceLayout v-for="model in models" :key="model.id"
                          :ref="el => el ? workspaceRefs.set(model.id, el) : workspaceRefs.delete(model.id)"
-                         :active="model.id === activeModelId" @placement-done="model.id === activeModelId && handlePlacementDone()"
-                         @simulation-status-change="model.status = $event"/>
-        <BottomBar :simulation-status="simulationStatus"></BottomBar>
+                         :active="model.id === activeModelId" @placement-done="model.id === activeModelId && handlePlacementDone()"/>
+        <BottomBar></BottomBar>
         <Dialog v-if="showSettings" dialog-type="settings" title="设置" :default-width="440" :default-height="220"
                 @close="showSettings = false">
             <div class="settings-list">

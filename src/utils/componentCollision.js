@@ -1,25 +1,29 @@
-import {getComponentFootprint} from './stations.js';
-import {getLocalTriangleVertices, getTriangleVertices, TRIANGULAR_OBSTACLE_TYPE} from './triangleObstacle.js';
+import {getComponentFootprint, getComponentBounds, getComponentCenter, getComponentRotationDegrees} from './stations.js';
 import {CIRCULAR_OBSTACLE_TYPE} from './componentAppearance.js';
-import {getWallGeometry, RECTANGULAR_WALL_TYPE} from './rectangularWall.js';
 
 const EPSILON = 1e-8;
 
 export function getCollisionFootprint(component) {
     if (component.type === 'connectionLine' || component.type === 'AGVpath') return null;
-    if (component.type === RECTANGULAR_WALL_TYPE) {
-        const {outer, parts} = getWallGeometry(component);
-        return {...outer, parts: parts.map(part => ({...part, x: part.x - outer.x, y: part.y - outer.y}))};
-    }
     const bounds = getComponentFootprint(component);
-    if (component.type === TRIANGULAR_OBSTACLE_TYPE) bounds.vertices = getLocalTriangleVertices(component);
+    if (Number.isFinite(component.rotationAngle) || component.quarterTurns) {
+        const local = getComponentBounds(component);
+        const center = getComponentCenter(component);
+        const radians = -getComponentRotationDegrees(component) * Math.PI / 180;
+        const cos = Math.cos(radians), sin = Math.sin(radians);
+        bounds.vertices = [
+            {x: -local.width / 2, y: -local.height / 2},
+            {x: local.width / 2, y: -local.height / 2},
+            {x: local.width / 2, y: local.height / 2},
+            {x: -local.width / 2, y: local.height / 2},
+        ].map(({x, y}) => ({
+            x: center.x + x * cos - y * sin - bounds.x,
+            y: center.y + x * sin + y * cos - bounds.y,
+        }));
+    }
     if (component.type === CIRCULAR_OBSTACLE_TYPE) bounds.radius = bounds.width / 2;
     return [bounds.x, bounds.y, bounds.width, bounds.height].every(Number.isFinite) &&
         bounds.width > 0 && bounds.height > 0 ? bounds : null;
-}
-
-function expandFootprint(footprint) {
-    return footprint.parts?.map(part => ({...part, x: footprint.x + part.x, y: footprint.y + part.y})) ?? [footprint];
 }
 
 function overlapSize(a, b, axis, dimension) {
@@ -28,10 +32,6 @@ function overlapSize(a, b, axis, dimension) {
 
 export function footprintsOverlap(a, b) {
     if (overlapSize(a, b, 'x', 'width') <= EPSILON || overlapSize(a, b, 'y', 'height') <= EPSILON) return false;
-    if (a.parts || b.parts) {
-        const obstacles = expandFootprint(b);
-        return expandFootprint(a).some(part => obstacles.some(other => footprintsOverlap(part, other)));
-    }
     if (a.radius || b.radius) {
         const [circle, obstacle] = a.radius ? [a, b] : [b, a];
         return distanceToCollisionFootprint(circleCenter(circle), obstacle) < circle.radius - EPSILON;
@@ -51,7 +51,6 @@ function polygonVertices({x, y, width, height, vertices}) {
 }
 
 export function distanceToCollisionFootprint(point, footprint) {
-    if (footprint.parts) return Math.min(...expandFootprint(footprint).map(part => distanceToCollisionFootprint(point, part)));
     if (footprint.radius) {
         const center = circleCenter(footprint);
         return Math.max(0, Math.hypot(point.x - center.x, point.y - center.y) - footprint.radius);
@@ -98,28 +97,6 @@ function project(bounds, axis) {
     return [origin + Math.min(0, x) + Math.min(0, y), origin + Math.max(0, x) + Math.max(0, y)];
 }
 
-// 拖动一个角点扫过的区域是旧、新三角形和两个扇形三角块的并集。
-export function hasTriangleVertexSweepCollision(components, triangle, index, point) {
-    const vertices = getTriangleVertices(triangle);
-    const from = vertices[index];
-    const swept = vertices.filter((_, i) => i !== index).map(anchor => {
-        const origin = {x: Math.min(from.x, point.x, anchor.x), y: Math.min(from.y, point.y, anchor.y)};
-        const cross = (point.x - from.x) * (anchor.y - from.y) - (point.y - from.y) * (anchor.x - from.x);
-        return cross === 0 ? null : {
-            ...origin,
-            width: Math.max(from.x, point.x, anchor.x) - origin.x,
-            height: Math.max(from.y, point.y, anchor.y) - origin.y,
-            vertices: [from, point, anchor].map(vertex => ({x: vertex.x - origin.x, y: vertex.y - origin.y})),
-        };
-    }).filter(Boolean);
-    const old = getCollisionFootprint(triangle);
-    return components.some(component => {
-        if (component.id === triangle.id) return false;
-        const obstacle = getCollisionFootprint(component);
-        return obstacle && !footprintsOverlap(old, obstacle) && swept.some(area => footprintsOverlap(area, obstacle));
-    });
-}
-
 // 老模型中已经相交的组件可以拉开或缩小，位置修改不能加深原有重叠。
 export function hasComponentCollision(components, proposed) {
     const updates = new Map(proposed.map(item => [item.id, getCollisionFootprint(item)]));
@@ -133,7 +110,7 @@ export function hasComponentCollision(components, proposed) {
             if (otherId === id) continue;
             if (!obstacle || !footprintsOverlap(bounds, obstacle)) continue;
             const previous = originals.get(otherId);
-            if (bounds.parts || obstacle.parts || !original || !previous || !footprintsOverlap(original, previous) ||
+            if (!original || !previous || !footprintsOverlap(original, previous) ||
                 overlapSize(bounds, obstacle, 'x', 'width') > overlapSize(original, previous, 'x', 'width') + EPSILON ||
                 overlapSize(bounds, obstacle, 'y', 'height') > overlapSize(original, previous, 'y', 'height') + EPSILON) return true;
         }
@@ -142,7 +119,7 @@ export function hasComponentCollision(components, proposed) {
 }
 
 function crossingTimes(start, end, wallStart, wallEnd, distance) {
-    if (!distance) return end > wallStart + EPSILON && start < wallEnd - EPSILON ? [-Infinity, Infinity] : null;
+    if (Math.abs(distance) <= EPSILON) return end > wallStart + EPSILON && start < wallEnd - EPSILON ? [-Infinity, Infinity] : null;
     const first = (wallStart - end) / distance;
     const second = (wallEnd - start) / distance;
     return [Math.min(first, second), Math.max(first, second)];
@@ -213,8 +190,10 @@ function firstContact(moving, obstacle, offset) {
             exit = Math.min(exit, intervals[1]);
         }
         const time = Math.max(0, entry);
-        if (!normal || time >= 1 || exit <= time) return null;
-        return {time, blockX: Math.abs(normal.x) > EPSILON, blockY: Math.abs(normal.y) > EPSILON};
+        if (!normal || time >= 1 || exit <= time + EPSILON) return null;
+        const sign = normal.x * offset.x + normal.y * offset.y > 0 ? -1 : 1;
+        return {time, blockX: Math.abs(normal.x) > EPSILON, blockY: Math.abs(normal.y) > EPSILON,
+            normal: {x: normal.x * sign, y: normal.y * sign}};
     }
     const x = crossingTimes(moving.x, moving.x + moving.width, obstacle.x, obstacle.x + obstacle.width, offset.x);
     const y = crossingTimes(moving.y, moving.y + moving.height, obstacle.y, obstacle.y + obstacle.height, offset.y);
@@ -226,20 +205,22 @@ function firstContact(moving, obstacle, offset) {
 }
 
 // 先沿指针方向找到首次接触，再沿未受阻的轴移动剩余距离；大步长也不会穿过组件。
-export function resolveComponentDrag(moving, obstacles, offset) {
-    const movingParts = moving.flatMap(expandFootprint);
-    const obstacleParts = obstacles.flatMap(expandFootprint);
+export function resolveComponentDrag(moving, obstacles, offset, {lockedAxis = null} = {}) {
+
     const traveled = {x: 0, y: 0};
     let remaining = offset;
-    while (remaining.x || remaining.y) {
+    const normals = [];
+    for (let iteration = 0; iteration < 16 && Math.hypot(remaining.x, remaining.y) > EPSILON; iteration++) {
         let contact = {time: 1, blockX: false, blockY: false};
-        for (const bounds of movingParts) {
+        let hits = [];
+        for (const bounds of moving) {
             const position = {...bounds, x: bounds.x + traveled.x, y: bounds.y + traveled.y};
-            for (const obstacle of obstacleParts) {
+            for (const obstacle of obstacles) {
                 const hit = firstContact(position, obstacle, remaining);
                 if (!hit) continue;
-                if (hit.time < contact.time) contact = hit;
-                else if (hit.time === contact.time) {
+                if (hit.time < contact.time - EPSILON) { contact = {...hit}; hits = [hit]; }
+                else if (Math.abs(hit.time - contact.time) <= EPSILON) {
+                    hits.push(hit);
                     contact.blockX ||= hit.blockX;
                     contact.blockY ||= hit.blockY;
                 }
@@ -247,7 +228,24 @@ export function resolveComponentDrag(moving, obstacles, offset) {
         }
         traveled.x += remaining.x * contact.time;
         traveled.y += remaining.y * contact.time;
-        remaining = {
+        const rest = {x: remaining.x * (1 - contact.time), y: remaining.y * (1 - contact.time)};
+        if (hits.length && hits.every(hit => hit.normal)) {
+            normals.push(...hits.map(hit => hit.normal));
+            remaining = rest;
+            if (lockedAxis) {
+                if (normals.some(n => n.x * remaining.x + n.y * remaining.y < -EPSILON)) break;
+            } else {
+                // 只去掉朝向障碍物的法向位移，保留沿旋转边缘的切向位移。
+                for (let pass = 0; pass < 8; pass++) for (const n of normals) {
+                    const inward = n.x * remaining.x + n.y * remaining.y;
+                    if (inward < 0) {
+                        remaining.x -= inward * n.x;
+                        remaining.y -= inward * n.y;
+                    }
+                }
+                if (normals.some(n => n.x * remaining.x + n.y * remaining.y < -EPSILON)) break;
+            }
+        } else remaining = {
             x: contact.blockX ? 0 : remaining.x * (1 - contact.time),
             y: contact.blockY ? 0 : remaining.y * (1 - contact.time),
         };

@@ -23,7 +23,6 @@
                 @contextmenu="handleCanvasContextMenu"
                 @click="handleCanvasClick"
             ></canvas>
-            <span ref="workpieceTooltipAnchor" class="workpiece-tooltip-anchor" aria-hidden="true"></span>
             <!--
                 pointercancel:	指针操作被系统中断时清理状态。
                 lostpointercapture:	画布失去指针捕获时清理状态，避免拖动状态残留。
@@ -59,24 +58,23 @@
 <script setup>
 import {ref, onMounted, onBeforeUnmount, nextTick, computed, watch} from "vue";
 import {getComponentLabel} from "../utils/componentLabel.js";
-import {alignBounds} from "../utils/alignment.js";
+import {alignBounds, alignPolygonEdges} from "../utils/alignment.js";
 import {
     DEFAULT_STATION_SIZE,
     getStationType,
     getNextStationIndex,
+    getComponentBounds,
     getComponentCenter,
     getComponentFootprint,
-    getComponentQuarterTurns
+    getComponentQuarterTurns,
+    getComponentRotationDegrees
 } from "../utils/stations.js";
 import {areComponentPortsEnabled, formatAgvEndpointLabel, getAgvEndpointPosition,
     getComponentPorts, getComponentPortPosition} from "../utils/componentPorts.js";
-import {AGV_CONFIGURATION_TYPE, DUPLICATE_AGV_CONFIGURATION_MESSAGE, findAgvConfiguration, getAgvParkingLayout} from "../utils/agvConfiguration.js";
 import {getConnectionGeometry, getConveyorWidth} from "../utils/connectionLine.js";
-import {clampCanvasOffset, clampCanvasPoint, encloseCanvasBounds, fitsCanvasBounds, getCanvasItemBounds, getCanvasMoveBounds} from "../utils/canvasBoundary.js";
+import {encloseCanvasBounds} from '../utils/canvasGeometry.js';
 import {footprintsOverlap, getCollisionFootprint, resolveComponentDrag} from "../utils/componentCollision.js";
 import {
-    DEFAULT_PATH_WIDTH,
-    getPathWidth,
     buildPathGeometry,
     pointOnPathSegment,
     distanceToPathSegment,
@@ -91,14 +89,10 @@ import {
     CIRCULAR_OBSTACLE_TYPE,
     OBSTACLE_COMPONENT_TYPES,
     RESIZABLE_COMPONENT_TYPES,
-    PRODUCTION_COMPONENT_TYPES,
     DEFAULT_COMPONENT_SHADOW_COLORS,
     DEFAULT_COMPONENT_SIZES,
     getDefaultShadowColor
 } from "../utils/componentAppearance.js";
-import {getLocalTriangleVertices, getTriangleVertices, TRIANGULAR_OBSTACLE_TYPE} from "../utils/triangleObstacle.js";
-import {getWallGeometry, RECTANGULAR_WALL_TYPE} from "../utils/rectangularWall.js";
-import {hasWallRouteCollision} from "../utils/wallRoutes.js";
 
 // 定义 props
 const props = defineProps({
@@ -112,16 +106,12 @@ const props = defineProps({
         type: Array,
         default: () => [],
     },
-    workpieces: {
-        type: Array,
-        default: () => [],
-    },
-    agvs: {type: Array, default: null},
+    showGrid: {type: Boolean, default: true},
+    showNames: {type: Boolean, default: true},
     showCoordinateSystem: {
         type: Boolean,
         default: true,
     },
-    canvasBoundary: {type: Object, default: null},
     // 当前在模型树中选中的控件 id
     selectedId: {
         type: String,
@@ -244,7 +234,7 @@ const dragOriginY = ref(0);
 // 是否发生过实际移动（用于区分”点击选中”与”拖拽移动”，避免多余日志/更新）
 const dragMoved = ref(false);
 let dragOrigins = [];
-let dragFootprint = null;
+
 let shiftClickId = null;
 let keepSelectionOnClick = false;
 const obstacleResize = ref(null);
@@ -321,7 +311,6 @@ const cursorStyle = computed(() => {
         return "crosshair";
     }
     const resizeAxis = obstacleResize.value?.axis ?? hoveredObstacleAxis.value;
-    if (resizeAxis === 'vertex') return 'move';
     if (resizeAxis === 'radius') return 'crosshair';
     if (resizeAxis) return resizeAxis === 'x' ? 'ew-resize' : 'ns-resize';
     return "default";
@@ -445,37 +434,6 @@ const drawGridLines = (ctx) => {
     ctx.stroke();   // 把前面加入路径的所有线条一次性画出来
 };
 
-const drawCanvasBoundary = (ctx) => {
-    const boundary = props.canvasBoundary;
-    if (!boundary) return;
-    const {x, y, width, height} = boundary;
-    const left = viewOffsetX.value + toPx(x);
-    const right = viewOffsetX.value + toPx(x + width);
-    const top = viewOffsetY.value + toScreenY(y + height);
-    const bottom = viewOffsetY.value + toScreenY(y);
-    const innerLeft = Math.max(0, left), innerRight = Math.min(canvasWidth.value, right);
-    const innerTop = Math.max(0, top), innerBottom = Math.min(canvasHeight.value, bottom);
-    const visible = innerRight > innerLeft && innerBottom > innerTop;
-
-    ctx.save();
-    ctx.fillStyle = "#11182748";
-    ctx.beginPath();
-    ctx.rect(0, 0, canvasWidth.value, canvasHeight.value);
-    if (visible) ctx.rect(innerLeft, innerTop, innerRight - innerLeft, innerBottom - innerTop);
-    ctx.fill("evenodd");
-    if (visible) {
-        ctx.strokeStyle = "#475569";
-        ctx.lineWidth = 1.5;
-        ctx.beginPath();
-        if (left >= 0) { ctx.moveTo(left, innerTop); ctx.lineTo(left, innerBottom); }
-        if (right <= canvasWidth.value) { ctx.moveTo(right, innerTop); ctx.lineTo(right, innerBottom); }
-        if (top >= 0) { ctx.moveTo(innerLeft, top); ctx.lineTo(innerRight, top); }
-        if (bottom <= canvasHeight.value) { ctx.moveTo(innerLeft, bottom); ctx.lineTo(innerRight, bottom); }
-        ctx.stroke();
-    }
-    ctx.restore();
-};
-
 // 合并到动画帧重绘视口，避免缩放时创建整张模型大小的位图。
 const drawGridNow = () => {
     const ctx = syncCanvasSize();
@@ -486,18 +444,14 @@ const drawGridNow = () => {
     ctx.beginPath();
     ctx.rect(0, 0, canvasWidth.value, canvasHeight.value);  // 定义一个与可见画布区域相同的矩形。
     ctx.clip(); // 	将这个矩形设为裁剪区域，后续绘制超出区域的部分不会显示。
-    drawGridLines(ctx); // 	画网格线。此时尚未执行下面的 translate，网格函数自己计算线条的屏幕位置。
+    if (props.showGrid !== false) drawGridLines(ctx);
     ctx.translate(viewOffsetX.value, viewOffsetY.value);    // 移动绘图坐标原点，让世界坐标 (0, 0) 对应到当前视图中的正确像素位置
     drawPlacedComponents(ctx);  // 绘制已经放置的控件、路径和连接线。
-    drawSimulationAgvs(ctx);
-    drawWorkpieces(ctx);
     if (props.showCoordinateSystem) drawOriginMarker(ctx);  // 只控制坐标轴绘制，坐标变换与对齐参考仍保留。
     if (showCursor.value) drawCursor(ctx);  // 	需要显示自定义放置光标时才绘制它。
     drawAlignmentGuides(ctx);   // 绘制拖动控件时的对齐参考线。
     drawSelectionBox(ctx);  // 绘制鼠标框选区域。
     ctx.restore();  // 恢复 save() 时的状态，撤销本次设置的裁剪和坐标平移；已经画出的内容不会被撤销。
-    drawCanvasBoundary(ctx);
-    updateWorkpieceTooltip();
 };
 
 // 标记实际原点 (0, 0)。箭头固定为屏幕上的短线。
@@ -597,127 +551,6 @@ const toPx = (meters) => meters * ppm.value;
 const toScreenY = (y) => -toPx(y);
 const toMeters = (px) => px / ppm.value;
 
-// 工件使用世界坐标，随画布一起平移和缩放；后生成的工件覆盖在前面。
-const drawWorkpieces = (ctx) => {
-    ctx.save();
-    for (const part of props.workpieces ?? []) {
-        if (part.stackHidden) continue;
-        let x = toPx(part.x);
-        let y = toScreenY(part.y + part.height);
-        const width = toPx(part.width);
-        const height = toPx(part.height);
-        ctx.save();
-        if (part.angle) {
-            const center = part.position ?? {x: part.x + part.width / 2, y: part.y + part.height / 2};
-            ctx.translate(toPx(center.x), toScreenY(center.y));
-            ctx.rotate(-part.angle * Math.PI / 180);
-            x = -width / 2;
-            y = -height / 2;
-        }
-        ctx.fillStyle = part.fillColor;
-        ctx.fillRect(x, y, width, height);
-        ctx.strokeStyle = part.borderColor;
-        ctx.lineWidth = 1;
-        ctx.strokeRect(x, y, width, height);
-        if (width >= 14 && height >= 8) {
-            ctx.save();
-            ctx.beginPath();
-            ctx.rect(x, y, width, height);
-            ctx.clip();
-            ctx.font = `${Math.min(14, height * 0.65)}px sans-serif`;
-            ctx.textAlign = 'center';
-            ctx.textBaseline = 'middle';
-            ctx.lineWidth = 2;
-            ctx.strokeStyle = 'white';
-            const label = String(part.stackCount ?? part.sequence);
-            ctx.strokeText(label, x + width / 2, y + height / 2, width - 4);
-            ctx.fillStyle = '#111827';
-            ctx.fillText(label, x + width / 2, y + height / 2, width - 4);
-            ctx.restore();
-        }
-        ctx.restore();
-    }
-    ctx.restore();
-};
-
-const workpieceTooltipAnchor = ref(null);
-let workpieceTooltip = null;
-let workpieceTooltipText = '';
-let workpieceHoverPointer = null;
-
-// 按绘制顺序倒序检查，逆向旋转鼠标坐标以命中工件的实际矩形。
-const hitTestWorkpiece = (x, y) => {
-    const parts = props.workpieces ?? [];
-    for (let index = parts.length - 1; index >= 0; index--) {
-        const part = parts[index];
-        if (part.stackHidden) continue;
-        const center = part.position ?? {x: part.x + part.width / 2, y: part.y + part.height / 2};
-        const radians = (part.angle ?? 0) * Math.PI / 180;
-        const dx = x - center.x;
-        const dy = y - center.y;
-        const localX = dx * Math.cos(radians) + dy * Math.sin(radians);
-        const localY = -dx * Math.sin(radians) + dy * Math.cos(radians);
-        const border = 0.5 / ppm.value;
-        if (Math.abs(localX) <= part.width / 2 + border && Math.abs(localY) <= part.height / 2 + border) return part;
-    }
-    return null;
-};
-
-const hideWorkpieceTooltip = () => {
-    workpieceTooltip?.hide();
-    workpieceTooltipText = '';
-};
-
-const clearWorkpieceHover = () => {
-    workpieceHoverPointer = null;
-    hideWorkpieceTooltip();
-};
-
-const updateWorkpieceTooltip = () => {
-    if (!workpieceHoverPointer || !canvas.value || panning.value || dragging.value || draggingCorner.value || obstacleResize.value ||
-        selectionBox.value || workpieceHoverPointer.buttons || shouldShowCustomCursor.value ||
-        connectionLineMode.value || agvPathMode.value) {
-        hideWorkpieceTooltip();
-        return;
-    }
-    const rect = canvas.value.getBoundingClientRect();
-    const {clientX, clientY} = workpieceHoverPointer;
-    if (clientX < rect.left || clientX > rect.left + rect.width || clientY < rect.top || clientY > rect.top + rect.height) {
-        hideWorkpieceTooltip();
-        return;
-    }
-    const point = getCanvasMousePosition(workpieceHoverPointer);
-    const part = hitTestWorkpiece(point.x, point.y);
-    if (part?.status !== 'moving') {
-        hideWorkpieceTooltip();
-        return;
-    }
-    const source = part && props.placedComponents.find(component => component.id === part.sourceId);
-    const title = source ? getComponentLabel(source) : part?.sourceName;
-    if (!title) {
-        hideWorkpieceTooltip();
-        return;
-    }
-    const anchor = workpieceTooltipAnchor.value;
-    const Tooltip = window.bootstrap?.Tooltip;
-    if (!anchor || !Tooltip) return;
-    anchor.style.left = `${clientX}px`;
-    anchor.style.top = `${clientY}px`;
-    if (!workpieceTooltip) {
-        workpieceTooltip = new Tooltip(anchor, {
-            trigger: 'manual', placement: 'top', container: 'body',
-            customClass: 'workpiece-source-tooltip',
-            animation: false, delay: 0, html: false, title: () => workpieceTooltipText,
-        });
-    }
-    if (workpieceTooltipText !== title) {
-        workpieceTooltipText = title;
-        workpieceTooltip.setContent({'.tooltip-inner': title});
-        workpieceTooltip.show();
-    } else {
-        workpieceTooltip.update();
-    }
-};
 // 米转显示字符串（去尾零），供日志与坐标显示使用
 const fmtMeters = (m) => String(+m.toPrecision(6));
 
@@ -726,7 +559,7 @@ const ICON_SIZE_PX = 32;
 const OBSTACLE_HATCH_PITCH = 8 * Math.SQRT2; // 45° 斜线沿垂直于线条的方向间隔 8 CSS 像素。
 const getObstacleCornerRadius = (width, height) => Math.min(3.5, width / 4, height / 4);
 
-const drawObstacle = (ctx, {x, y, width, height}, {fillColor, selected = false, preview = false, points, circular,
+const drawObstacle = (ctx, {x, y, width, height}, {fillColor, selected = false, preview = false, circular,
     handles = selected} = {}) => {
     // 只为视口中可见的部分生成斜线。
     const left = Math.max(x, -viewOffsetX.value);
@@ -742,16 +575,11 @@ const drawObstacle = (ctx, {x, y, width, height}, {fillColor, selected = false, 
         ctx.beginPath();
         if (circular) {
             ctx.arc(centerX, centerY, width / 2, 0, Math.PI * 2);
-        } else {
-            ctx.moveTo(points[0].x, points[0].y);
-            ctx.lineTo(points[1].x, points[1].y);
-            ctx.lineTo(points[2].x, points[2].y);
-            ctx.closePath();
         }
     };
 
     ctx.save();
-    if (points || circular) {
+    if (circular) {
         traceOutline();
         ctx.clip();
     }
@@ -775,7 +603,7 @@ const drawObstacle = (ctx, {x, y, width, height}, {fillColor, selected = false, 
     ctx.strokeStyle = selected || preview ? "#2566fd" : "#334155";
     ctx.lineWidth = selected ? 2 : 1;
     if (preview) ctx.setLineDash([5, 3]);
-    if (points || circular) {
+    if (circular) {
         traceOutline();
         ctx.stroke();
     } else {
@@ -783,52 +611,17 @@ const drawObstacle = (ctx, {x, y, width, height}, {fillColor, selected = false, 
     }
     if (handles) {
         const radius = getObstacleCornerRadius(width, height);
-        const handles = points ?? (circular ? [
+        const handles = circular ? [
             {x, y: centerY}, {x: x + width, y: centerY},
             {x: centerX, y}, {x: centerX, y: y + height},
         ] : [x, x + width].flatMap(cornerX =>
-            [y, y + height].map(cornerY => ({x: cornerX, y: cornerY}))));
+            [y, y + height].map(cornerY => ({x: cornerX, y: cornerY})));
         ctx.fillStyle = "#2566fd";
         ctx.beginPath();
         for (const corner of handles) {
             ctx.moveTo(corner.x + radius, corner.y);
             ctx.arc(corner.x, corner.y, radius, 0, Math.PI * 2);
         }
-        ctx.fill();
-        if (points && points.every((point, index) => {
-            const next = points[(index + 1) % points.length];
-            return Math.hypot(point.x - next.x, point.y - next.y) >= 28;
-        })) {
-            const centerX = points.reduce((sum, point) => sum + point.x, 0) / 3;
-            const centerY = points.reduce((sum, point) => sum + point.y, 0) / 3;
-            ctx.font = '11px sans-serif';
-            ctx.textAlign = 'center';
-            ctx.textBaseline = 'middle';
-            points.forEach((point, index) => {
-                const dx = point.x - centerX, dy = point.y - centerY;
-                const distance = Math.hypot(dx, dy);
-                ctx.fillText('ABC'[index], point.x + dx / distance * 11, point.y + dy / distance * 11);
-            });
-        }
-    }
-    ctx.restore();
-};
-
-const triangleScreenPoints = component => getTriangleVertices(component).map(point => ({
-    x: toPx(point.x), y: toScreenY(point.y),
-}));
-
-const drawWall = (ctx, wall, options) => {
-    const {parts, exitPoints} = getWallGeometry(wall);
-    for (const {x, y, width, height} of parts) {
-        drawObstacle(ctx, {x: toPx(x), y: toScreenY(y + height), width: toPx(width), height: toPx(height)},
-            {...options, handles: false});
-    }
-    ctx.save();
-    ctx.fillStyle = '#16a34a';
-    for (const point of exitPoints) {
-        ctx.beginPath();
-        ctx.arc(toPx(point.x), toScreenY(point.y), 3, 0, Math.PI * 2);
         ctx.fill();
     }
     ctx.restore();
@@ -847,11 +640,6 @@ const drawSingleComponent = (ctx, component) => {
         drawNodeComponent(ctx, component);
         return;
     }
-    if (component.type === RECTANGULAR_WALL_TYPE) {
-        drawWall(ctx, component, {selected: isComponentSelected(component.id)});
-        drawComponentLabel(ctx, component);
-        return;
-    }
 
     // 控件矩形（世界坐标 → 像素）
     const bounds = getComponentFootprint(component);
@@ -864,7 +652,6 @@ const drawSingleComponent = (ctx, component) => {
         drawObstacle(ctx, {x: px, y: py, width: pw, height: ph}, {
             fillColor: component.shadowColor,
             selected: isComponentSelected(component.id),
-            points: component.type === TRIANGULAR_OBSTACLE_TYPE ? triangleScreenPoints(component) : undefined,
             circular: component.type === CIRCULAR_OBSTACLE_TYPE,
         });
         drawComponentLabel(ctx, component);
@@ -873,10 +660,21 @@ const drawSingleComponent = (ctx, component) => {
 
     if (RESIZABLE_COMPONENT_TYPES.has(component.type)) {
         ctx.fillStyle = component.shadowColor || getDefaultShadowColor(component.type);
-        ctx.fillRect(px, py, pw, ph);
         ctx.strokeStyle = isComponentSelected(component.id) ? "#2566fd" : "rgba(100, 116, 139, 0.45)";
         ctx.lineWidth = isComponentSelected(component.id) ? 2 : 1;
-        ctx.strokeRect(px, py, pw, ph);
+        if (RESIZABLE_COMPONENT_TYPES.has(component.type) && getComponentRotationDegrees(component) !== 0) {
+            const modelBounds = getComponentBounds(component);
+            const shapeWidth = toPx(modelBounds.width), shapeHeight = toPx(modelBounds.height);
+            ctx.save();
+            ctx.translate(px + pw / 2, py + ph / 2);
+            ctx.rotate(getComponentRotationDegrees(component) * Math.PI / 180);
+            ctx.fillRect(-shapeWidth / 2, -shapeHeight / 2, shapeWidth, shapeHeight);
+            ctx.strokeRect(-shapeWidth / 2, -shapeHeight / 2, shapeWidth, shapeHeight);
+            ctx.restore();
+        } else {
+            ctx.fillRect(px, py, pw, ph);
+            ctx.strokeRect(px, py, pw, ph);
+        }
     }
 
     // 选中的控件先绘制高亮底框（外扩 1px 的视觉高亮，不随缩放变化）
@@ -894,11 +692,11 @@ const drawSingleComponent = (ctx, component) => {
         // 图标居中绘制，大小取固定值与控件像素尺寸的较小者，避免小控件上图标溢出
         const iconSize = Math.min(ICON_SIZE_PX, pw, ph);
         if (iconSize > 0) {
-            const turns = getComponentQuarterTurns(component);
-            if (turns) {
+            const angle = getComponentRotationDegrees(component);
+            if (angle) {
                 ctx.save();
                 ctx.translate(px + pw / 2, py + ph / 2);
-                ctx.rotate(turns * Math.PI / 2);
+                ctx.rotate(angle * Math.PI / 180);
                 ctx.drawImage(img, -iconSize / 2, -iconSize / 2, iconSize, iconSize);
                 ctx.restore();
             } else {
@@ -949,7 +747,7 @@ const drawPlacedComponents = (ctx) => {
     ctx.fillStyle = "#ffffff";
     for (const component of props.placedComponents) {
         for (const {key, color, group} of getComponentPorts(component)) {
-            if (!areComponentPortsEnabled(component, group)) continue;
+            if (!areComponentPortsEnabled(component, key)) continue;
             const point = getComponentPortPosition(component, key);
             const x = toPx(point.x), y = toScreenY(point.y);
             ctx.beginPath();
@@ -963,110 +761,34 @@ const drawPlacedComponents = (ctx) => {
     ctx.restore();
 };
 
-const agvParkingRows = computed(() => {
-    const rows = findAgvConfiguration(props.placedComponents)?.agvRows ?? [];
-    return new Map(rows.map(row => [row.stationId, row]));
-});
-
-function drawAgvVehicle(ctx, x, y, length, width) {
-    const wheelLength = length * 0.16;
-    const wheelWidth = width * 0.1;
-    const plateWidth = width * 0.8;
-    ctx.fillStyle = '#374151';
-    for (const axle of [-0.32, 0.32]) {
-        const wheelX = x + length * axle - wheelLength / 2;
-        ctx.fillRect(wheelX, y - width / 2, wheelLength, wheelWidth);
-        ctx.fillRect(wheelX, y + plateWidth / 2, wheelLength, wheelWidth);
-    }
-
-    const left = x - length / 2;
-    const top = y - plateWidth / 2;
-    const rim = Math.min(length, width) * 0.065;
-    // 车头朝本地 +X，稍加厚前侧边框并在边框上画两个标记。
-    const frontRim = rim * 1.5;
-    ctx.fillStyle = '#d97706';
-    ctx.fillRect(left, top, length, plateWidth);
-    ctx.fillStyle = '#fde68a';
-    ctx.fillRect(left + rim, top + rim, length - rim - frontRim, plateWidth - 2 * rim);
-
-    const markLength = frontRim * 0.5;
-    const markWidth = plateWidth * 0.12;
-    const markX = left + length - (frontRim + markLength) / 2;
-    ctx.fillStyle = '#991b1b';
-    ctx.fillRect(markX, y - plateWidth * 0.25 - markWidth / 2, markLength, markWidth);
-    ctx.fillRect(markX, y + plateWidth * 0.25 - markWidth / 2, markLength, markWidth);
-}
-
-function drawSimulationAgvs(ctx) {
-    for (const vehicle of props.agvs ?? []) {
-        const length = toPx(vehicle.length), width = toPx(vehicle.width);
-        if (Math.min(length, width) < 1) continue;
-        ctx.save();
-        ctx.translate(toPx(vehicle.x), toScreenY(vehicle.y));
-        ctx.rotate(-vehicle.angle * Math.PI / 180);
-        drawAgvVehicle(ctx, 0, 0, length, width);
-        ctx.restore();
-    }
-}
-
-// 按单元格裁掉视口外的车位，避免遍历大型站点的所有车辆。
-function visibleAgvSlots(center, halfView, span, slotSize, count) {
-    return [
-        Math.max(0, Math.floor((center - halfView + span / 2) / slotSize)),
-        Math.min(count - 1, Math.floor((center + halfView + span / 2) / slotSize)),
-    ];
-}
-
-function drawParkedAgvs(ctx, station, row) {
-    const grid = getAgvParkingLayout(station, row);
-    if (!grid) return;
-
-    const length = toPx(grid.vehicleLength), width = toPx(grid.vehicleWidth);
-    if (Math.min(length, width) < 1) return;
-    const stationLength = toPx(grid.width), stationWidth = toPx(grid.height);
-    const {count, columns, rows} = grid;
-    const slotWidth = stationWidth / rows;
-
-    const x = toPx(station.x), y = toScreenY(station.y);
-    const turns = getComponentQuarterTurns(station);
-    const angle = turns * Math.PI / 2;
-    const cos = Math.cos(angle), sin = Math.sin(angle);
-    const dx = canvasWidth.value / 2 - (x + viewOffsetX.value);
-    const dy = canvasHeight.value / 2 - (y + viewOffsetY.value);
-    const localX = dx * cos + dy * sin;
-    const localY = -dx * sin + dy * cos;
-    const halfX = (turns % 2 ? canvasHeight.value : canvasWidth.value) / 2;
-    const halfY = (turns % 2 ? canvasWidth.value : canvasHeight.value) / 2;
-    const [firstRow, lastRow] = visibleAgvSlots(localY, halfY, stationWidth, slotWidth, rows);
-    if (firstRow > lastRow) return;
-
-    ctx.save();
-    ctx.translate(x, y);
-    if (turns) ctx.rotate(angle);
-    for (let i = firstRow; i <= lastRow; i++) {
-        const vehiclesInRow = Math.min(columns, count - i * columns);
-        const slotLength = stationLength / vehiclesInRow;
-        const [first, last] = visibleAgvSlots(localX, halfX, stationLength, slotLength, vehiclesInRow);
-        const localVehicleY = -stationWidth / 2 + (i + 0.5) * slotWidth;
-        for (let j = first; j <= last; j++) {
-            drawAgvVehicle(ctx, -stationLength / 2 + (j + 0.5) * slotLength, localVehicleY, length, width);
-        }
-    }
-    ctx.restore();
-}
-
 // 站点中心坐标保持不变，矩形宽高随视图比例缩放。
 const drawNodeComponent = (ctx, component) => {
-    const bounds = getComponentFootprint(component);
     const style = getStationType(component);
-    const x = toPx(bounds.x);
-    const y = toScreenY(bounds.y + bounds.height);
+    if (style.value === 'junction') {
+        ctx.beginPath();
+        ctx.arc(toPx(component.x), toScreenY(component.y), 4, 0, Math.PI * 2);
+        ctx.fillStyle = component.shadowColor || style.color;
+        ctx.fill();
+        if (isComponentSelected(component.id)) {
+            ctx.beginPath();
+            ctx.arc(toPx(component.x), toScreenY(component.y), 7, 0, Math.PI * 2);
+            ctx.strokeStyle = '#2566fd';
+            ctx.lineWidth = 2;
+            ctx.stroke();
+        }
+        drawComponentLabel(ctx, component);
+        return;
+    }
+    const bounds = getComponentBounds(component);
+    ctx.save();
+    ctx.translate(toPx(component.x), toScreenY(component.y));
+    ctx.rotate(getComponentRotationDegrees(component) * Math.PI / 180);
+    const x = -toPx(bounds.width) / 2;
+    const y = -toPx(bounds.height) / 2;
     const width = toPx(bounds.width);
     const height = toPx(bounds.height);
-    ctx.fillStyle = style.fill;
+    ctx.fillStyle = component.shadowColor || style.fill;
     ctx.fillRect(x, y, width, height);
-    const parkingRow = props.agvs == null && agvParkingRows.value.get(component.id);
-    if (parkingRow) drawParkedAgvs(ctx, component, parkingRow);
     ctx.strokeStyle = style.color;
     ctx.lineWidth = 1.5;
     ctx.strokeRect(x, y, width, height);
@@ -1076,11 +798,13 @@ const drawNodeComponent = (ctx, component) => {
         ctx.lineWidth = 2;
         ctx.strokeRect(x - 2, y - 2, width + 4, height + 4);
     }
+    ctx.restore();
     drawComponentLabel(ctx, component);
 };
 
 // 在控件图片下方绘制名称标签，并记录其包围盒供双击改名使用
 const drawComponentLabel = (ctx, component) => {
+    if (props.showNames === false) return;
     const label = getComponentLabel(component);
 
     ctx.font = LABEL_FONT;
@@ -1145,7 +869,7 @@ function forEachConveyorMark(segments, spacing, offset, padding, visit) {
     }
 }
 
-function drawConveyorSurface(ctx, route, width, selected) {
+function drawConveyorSurface(ctx, route, width, selected, shadowColor) {
     const segments = route.segments.filter(segment => segment.length > 0);
     if (!segments.length || !Number.isFinite(width)) return;
     const color = selected ? CONVEYOR_SELECTED_COLOR : CONVEYOR_COLOR;
@@ -1157,7 +881,7 @@ function drawConveyorSurface(ctx, route, width, selected) {
     ctx.strokeStyle = color;
     ctx.lineWidth = width + outline * 2;
     ctx.stroke();
-    ctx.strokeStyle = selected ? "#bbf7d0" : "#f0fdf4";
+    ctx.strokeStyle = selected ? "#bbf7d0" : (shadowColor || "#f0fdf4");
     ctx.lineWidth = width;
     ctx.stroke();
 
@@ -1198,7 +922,7 @@ const drawConnectionLine = (ctx, line) => {
     const selected = isComponentSelected(line.id);
     ctx.save();
     if (!route.enabled) ctx.globalAlpha = 0.35;
-    drawConveyorSurface(ctx, route, Math.max(1, toPx(getConveyorWidth(line))), selected);
+    drawConveyorSurface(ctx, route, Math.max(1, toPx(getConveyorWidth(line))), selected, line.shadowColor);
     if (selected) {
         const half = CONNECTION_HANDLE_SIZE / 2;
         ctx.fillStyle = '#ffffff';
@@ -1210,6 +934,7 @@ const drawConnectionLine = (ctx, line) => {
         }
     }
     ctx.restore();
+    drawRouteLabel(ctx, line, route.segments, route.length, toPx(getConveyorWidth(line)) / 2);
 };
 
 // 已落点用实线，下一段用虚线跟随鼠标。
@@ -1251,13 +976,12 @@ const drawAGVPath = (ctx, pathComponent, preview = false) => {
     const segments = buildPathGeometry(pathComponent);
     if (!segments.length) return;
     const selected = !preview && isComponentSelected(pathComponent.id);
-    const width = toPx(getPathWidth(pathComponent));
     ctx.save();
     if (preview) ctx.globalAlpha = 0.6;
     else if ((pathComponent.fromPort && !areComponentPortsEnabled(
-        props.placedComponents.find(item => item.id === pathComponent.fromId), 'agv')) ||
+        props.placedComponents.find(item => item.id === pathComponent.fromId), pathComponent.fromPort)) ||
         (pathComponent.toPort && !areComponentPortsEnabled(
-            props.placedComponents.find(item => item.id === pathComponent.toId), 'agv'))) {
+            props.placedComponents.find(item => item.id === pathComponent.toId), pathComponent.toPort))) {
         ctx.globalAlpha = 0.35;
     }
     ctx.lineJoin = "round";
@@ -1265,21 +989,18 @@ const drawAGVPath = (ctx, pathComponent, preview = false) => {
     ctx.setLineDash([]);
     tracePathGeometry(ctx, segments, ppm.value);
     ctx.strokeStyle = selected ? AGV_PATH_COLOR_SELECTED : AGV_PATH_COLOR;
-    ctx.lineWidth = width + (selected ? 4 : 2);
-    ctx.stroke();
-    ctx.strokeStyle = selected ? "#a7f3d0" : "#d1fae5";
-    ctx.lineWidth = width;
+    ctx.lineWidth = selected ? 3 : 2;
     ctx.stroke();
     ctx.fillStyle = "#047857";
     const direction = getAgvPathDirection(pathComponent);
     const directions = direction === 'bidirectional' ? [-1, 1] : [direction === 'reverse' ? -1 : 1];
     for (const segment of segments) {
         const lengthPx = toPx(segment.length);
-        const arrowLength = Math.min(16, width * 0.9, lengthPx * 0.45);
+        const arrowLength = Math.min(12, lengthPx * 0.45);
         if (arrowLength < 2) continue;
         const count = Math.min(150, Math.max(1, Math.floor(lengthPx / 100)));
         const pairOffset = direction === 'bidirectional' ? arrowLength * 0.6 / lengthPx : 0;
-        const half = arrowLength / 2, side = Math.min(width * 0.3, arrowLength * 0.4);
+        const half = arrowLength / 2, side = arrowLength * 0.4;
         for (let i = 0; i < count; i++) {
             for (const sign of directions) {
                 const point = pointOnPathSegment(segment, (i + 0.5) / count + sign * pairOffset);
@@ -1308,19 +1029,21 @@ const drawAGVPath = (ctx, pathComponent, preview = false) => {
         }
     }
     ctx.restore();
-    if (!preview) {
-        let remaining = segments.reduce((sum, segment) => sum + segment.length, 0) / 2;
-        for (const segment of segments) {
-            if (remaining <= segment.length) {
-                drawAGVPathLabel(ctx, pathComponent, pointOnPathSegment(segment, remaining / segment.length));
-                break;
-            }
-            remaining -= segment.length;
-        }
-    }
+    if (!preview) drawRouteLabel(ctx, pathComponent, segments);
 };
 
-const drawAGVPathLabel = (ctx, pathComponent, midNode) => {
+const drawRouteLabel = (ctx, pathComponent, segments, length, halfWidth = 0) => {
+    if (props.showNames === false) return;
+    let remaining = (length ?? segments.reduce((sum, segment) => sum + segment.length, 0)) / 2;
+    let midNode;
+    for (const segment of segments) {
+        if (segment.length > 0 && remaining <= segment.length) {
+            midNode = pointOnPathSegment(segment, remaining / segment.length);
+            break;
+        }
+        remaining -= segment.length;
+    }
+    if (!midNode) return;
     const label = getComponentLabel(pathComponent);
 
     ctx.font = LABEL_FONT;
@@ -1329,8 +1052,8 @@ const drawAGVPathLabel = (ctx, pathComponent, midNode) => {
     ctx.fillStyle = "#333333";
 
     // 标签显示在路径中点右上方
-    const labelX = toPx(midNode.x) + 8;
-    const labelY = toScreenY(midNode.y) - toPx(getPathWidth(pathComponent)) / 2 - 8;
+    const labelX = toPx(midNode.x) + 8 + halfWidth;
+    const labelY = toScreenY(midNode.y) - 8 - halfWidth;
 
     // 记录包围盒（世界坐标，米）供双击改名使用
     const textWidth = ctx.measureText(label).width;
@@ -1352,7 +1075,7 @@ const drawTempAGVPath = (ctx) => {
     if (!agvStartEndpoint.value || !agvPathPoints.value.length) return;
     const nodes = [...agvPathPoints.value];
     if (tempAGVPoint.value) nodes.push(tempAGVPoint.value);
-    drawAGVPath(ctx, {nodes, pathWidth: DEFAULT_PATH_WIDTH}, true);
+    drawAGVPath(ctx, {nodes}, true);
     ctx.save();
     ctx.strokeStyle = AGV_PATH_COLOR;
     ctx.lineWidth = 2;
@@ -1370,17 +1093,19 @@ const drawCursor = (ctx) => {
     const width = toPx(size.width);
     const height = toPx(size.height);
     const bounds = {x: cx - width / 2, y: cy - height / 2, width, height};
-    if (type === RECTANGULAR_WALL_TYPE) {
-        drawWall(ctx, {x: cursorX.value - size.width / 2, y: cursorY.value - size.height / 2, ...size},
-            {preview: true});
-    } else if (OBSTACLE_COMPONENT_TYPES.has(type)) {
-        const points = type === TRIANGULAR_OBSTACLE_TYPE
-            ? triangleScreenPoints({x: cursorX.value - size.width / 2, y: cursorY.value - size.height / 2})
-            : undefined;
-        drawObstacle(ctx, bounds, {preview: true, points, circular: type === CIRCULAR_OBSTACLE_TYPE});
+    if (OBSTACLE_COMPONENT_TYPES.has(type)) {
+        drawObstacle(ctx, bounds, {preview: true, circular: type === CIRCULAR_OBSTACLE_TYPE});
     } else {
         ctx.save();
         const station = type === "node" ? getStationType(props.activeControl) : null;
+        if (station?.value === 'junction') {
+            ctx.beginPath();
+            ctx.arc(cx, cy, 4, 0, Math.PI * 2);
+            ctx.fillStyle = station.color;
+            ctx.fill();
+            ctx.restore();
+            return;
+        }
         ctx.fillStyle = station?.fill || "rgba(37, 99, 235, 0.06)";
         ctx.strokeStyle = station?.color || "#2563eb";
         ctx.lineWidth = 1;
@@ -1424,14 +1149,23 @@ const getCanvasMousePosition = (e) => {
 const snapToStep = (value) =>
     Number((Math.round(value / SNAP_STEP) * SNAP_STEP).toFixed(10));
 
-const isInsideCanvas = (point) => fitsCanvasBounds({...point, width: 0, height: 0}, props.canvasBoundary);
-const snapCanvasPoint = (point, padding = 0) => clampCanvasPoint({x: snapToStep(point.x), y: snapToStep(point.y)}, props.canvasBoundary, padding);
+const snapCanvasPoint = (point) => ({x: snapToStep(point.x), y: snapToStep(point.y)});
 
 // 对齐按屏幕距离判断，避免缩放后吸附范围过大或难以触发。
-const alignToComponents = (raw, fallback, excludedIds, event, lockedAxis = null) => {
+const alignToComponents = (raw, fallback, excludedIds, event, lockedAxis = null, moving = []) => {
     alignmentGuides.value = [];
     if (event.altKey) return fallback;
     const margin = ALIGNMENT_THRESHOLD_PX / ppm.value;
+    const obstacles = props.placedComponents.filter(item => !excludedIds.has(item.id))
+        .map(getCollisionFootprint).filter(Boolean);
+    const edgeSnap = alignPolygonEdges(moving, obstacles, margin, lockedAxis, shift =>
+        moving.every(shape => !obstacles.some(obstacle => footprintsOverlap(
+            {...shape, x: shape.x + shift.x, y: shape.y + shift.y}, obstacle))));
+    if (edgeSnap) {
+        alignmentGuides.value = edgeSnap.guides;
+        return {...raw, x: (lockedAxis === 'x' ? fallback.x : raw.x) + edgeSnap.x,
+            y: (lockedAxis === 'y' ? fallback.y : raw.y) + edgeSnap.y};
+    }
     const viewportWidth = canvasWidth.value / ppm.value;
     const viewportHeight = canvasHeight.value / ppm.value;
     const targets = props.placedComponents
@@ -1475,8 +1209,13 @@ const alignToComponents = (raw, fallback, excludedIds, event, lockedAxis = null)
 
 // 预览和落点使用同一套计算，吸附后的中心位置就是实际放置位置。
 const getPlacementAnchor = (position, event) => {
-    if (!isInsideCanvas(position)) return null;
+
     const type = props.activeControl?.type;
+    if (type === 'node' && getStationType(props.activeControl).value === 'junction') {
+        alignmentGuides.value = [];
+        const point = {x: snapToStep(position.x), y: snapToStep(position.y)};
+        return point;
+    }
     const size = DEFAULT_COMPONENT_SIZES[type] ?? DEFAULT_STATION_SIZE;
     const raw = {x: position.x - size.width / 2, y: position.y - size.height / 2, ...size};
     const fallback = {
@@ -1487,11 +1226,8 @@ const getPlacementAnchor = (position, event) => {
     const fit = ({x, y}) => {
         const bounds = {...size, x, y};
         const footprint = type === "node" ? bounds : getCollisionFootprint({...bounds, type});
-        const offset = clampCanvasOffset(footprint, {x: 0, y: 0}, props.canvasBoundary);
-        if (!offset) return null;
-        const adjusted = {...footprint, x: footprint.x + offset.x, y: footprint.y + offset.y};
-        return obstacles.some(obstacle => footprintsOverlap(adjusted, obstacle))
-            ? null : {...bounds, x: x + offset.x, y: y + offset.y};
+        return obstacles.some(obstacle => footprintsOverlap(footprint, obstacle))
+            ? null : bounds;
     };
     // 吸附位置被占用时，仍允许在未吸附的空闲格点放置。
     const placement = fit(aligned) ?? (aligned.x !== fallback.x || aligned.y !== fallback.y ? fit(fallback) : null);
@@ -1512,7 +1248,10 @@ const drawAlignmentGuides = (ctx) => {
     const margin = toMeters(8);
     ctx.beginPath();
     for (const guide of alignmentGuides.value) {
-        if (guide.axis === "x") {
+        if (guide.axis === 'edge') {
+            ctx.moveTo(toPx(guide.fromPoint.x), toScreenY(guide.fromPoint.y));
+            ctx.lineTo(toPx(guide.toPoint.x), toScreenY(guide.toPoint.y));
+        } else if (guide.axis === "x") {
             ctx.moveTo(toPx(guide.value), toScreenY(guide.from - margin));
             ctx.lineTo(toPx(guide.value), toScreenY(guide.to + margin));
         } else {
@@ -1547,6 +1286,10 @@ const hitTestComponent = (x, y) => {
     for (let i = props.placedComponents.length - 1; i >= 0; i -= 1) {
         const component = props.placedComponents[i];
         if (component.type === "connectionLine" || component.type === "AGVpath") continue;
+        if (component.type === 'node' && getStationType(component).value === 'junction') {
+            if (Math.hypot(x - component.x, y - component.y) <= toMeters(8)) return component;
+            continue;
+        }
 
         const bounds = getComponentFootprint(component);
         if (
@@ -1555,19 +1298,9 @@ const hitTestComponent = (x, y) => {
             y >= bounds.y &&
             y <= bounds.y + bounds.height
         ) {
-            if (component.type === RECTANGULAR_WALL_TYPE && !getWallGeometry(component).parts.some(part =>
-                x >= part.x && x <= part.x + part.width && y >= part.y && y <= part.y + part.height)) continue;
             if (component.type === CIRCULAR_OBSTACLE_TYPE) {
                 const radius = bounds.width / 2;
                 if (Math.hypot(x - bounds.x - radius, y - bounds.y - radius) > radius) continue;
-            }
-            if (component.type === TRIANGULAR_OBSTACLE_TYPE) {
-                const points = getTriangleVertices(component);
-                const signs = points.map((start, index) => {
-                    const end = points[(index + 1) % points.length];
-                    return (end.x - start.x) * (y - start.y) - (end.y - start.y) * (x - start.x);
-                });
-                if (signs.some(sign => sign > 0) && signs.some(sign => sign < 0)) continue;
             }
             return component;
         }
@@ -1634,6 +1367,7 @@ const getDraggablePathCorner = (path, index) => (path?.type === 'connectionLine'
 // 命中测试：返回名称标签落在鼠标坐标下的控件（后放置的优先），无则返回 null。
 // 包围盒来自绘制时记录的 labelRects（米），外扩 LABEL_HIT_PADDING 便于点中
 const hitTestLabel = (x, y) => {
+    if (props.showNames === false) return null;
     const pad = toMeters(LABEL_HIT_PADDING);
 
     for (let i = props.placedComponents.length - 1; i >= 0; i -= 1) {
@@ -1770,20 +1504,11 @@ const createAGVPath = (end) => {
         ...(end.portKey && {toPort: end.portKey}),
         fromName: formatAgvEndpointLabel(getComponentLabel(start.component), start.portKey),
         toName: formatAgvEndpointLabel(getComponentLabel(end.component), end.portKey),
-        pathWidth: DEFAULT_PATH_WIDTH,
         travelDirection: 'forward',
         nodes: [...agvPathPoints.value, end.point],
         // 每两个点之间是一条线段
         segments: agvPathPoints.value.map(() => ({type: "line", radius: 0})),
     };
-    if (!fitsCanvasBounds(getCanvasItemBounds(agvPath), props.canvasBoundary)) {
-        emit("add-log", "有限画布：AGV 通道需要留在边界内。");
-        return;
-    }
-    if (hasWallRouteCollision(props.placedComponents, [agvPath])) {
-        emit("add-log", "AGV 路径：通道必须从有足够宽度的围墙出口通过。");
-        return;
-    }
 
     // 通知父组件新增控件
     emit("component-placed", agvPath);
@@ -1847,7 +1572,7 @@ const handleDoubleClick = (e) => {
     }
 
     const component = hitTestComponent(pos.x, pos.y);
-    if (PRODUCTION_COMPONENT_TYPES.has(component?.type) || component?.type === AGV_CONFIGURATION_TYPE) {
+    if (['AGVpath', 'node', 'systemInput', 'workstation', 'parallelWorkstation', 'buffer', 'assemblyWorkstation', 'disassemblyWorkstation'].includes(component?.type)) {
         emit("open-component-properties", component.id);
     }
 };
@@ -1949,22 +1674,6 @@ const hitTestObstacleBorder = (point) => {
             }
             continue;
         }
-        if (item.type === TRIANGULAR_OBSTACLE_TYPE) {
-            const points = getTriangleVertices(item);
-            const distances = points.map(vertex => Math.hypot(vertex.x - point.x, vertex.y - point.y));
-            const nearest = Math.min(...distances);
-            if (nearest <= toMeters(7)) {
-                const index = distances.indexOf(nearest);
-                return {id: item.id, axis: 'vertex', index, vertex: points[index]};
-            }
-            const onEdge = points.some((start, index) => {
-                const end = points[(index + 1) % points.length];
-                const length = Math.hypot(end.x - start.x, end.y - start.y);
-                return distanceToPathSegment({type: 'line', start, end, length}, point.x, point.y) <= toMeters(2);
-            });
-            if (onEdge) return {id: item.id};
-            continue;
-        }
         if (item.type !== RECTANGULAR_OBSTACLE_TYPE) continue;
         const {x, y, width, height} = getComponentFootprint(item);
         const right = x + width, top = y + height;
@@ -2048,8 +1757,9 @@ const findConnectionPort = (position) => {
     let nearest = null;
     let closest = toMeters(CONNECTION_PORT_GRAB);
     for (const component of [...props.placedComponents].reverse()) {
-        if (component.id === first?.component.id || !areComponentPortsEnabled(component, 'conveyor')) continue;
+        if (component.id === first?.component.id) continue;
         for (const key of keys) {
+            if (!areComponentPortsEnabled(component, key)) continue;
             const point = getComponentPortPosition(component, key);
             if (!point) continue;
             const distance = Math.hypot(position.x - point.x, position.y - point.y);
@@ -2065,9 +1775,8 @@ function findAgvEndpoint(position) {
     let nearest = null;
     let closest = toMeters(CONNECTION_PORT_GRAB);
     for (const component of props.placedComponents) {
-        if (!areComponentPortsEnabled(component, 'agv')) continue;
         for (const {key, group} of getComponentPorts(component)) {
-            if (group !== 'agv') continue;
+            if (group !== 'agv' || !areComponentPortsEnabled(component, key)) continue;
             const point = getAgvEndpointPosition(component, key);
             const distance = Math.hypot(position.x - point.x, position.y - point.y);
             if (distance > closest || (nearest && distance === closest)) continue;
@@ -2117,14 +1826,7 @@ const placeConnectionPoint = (position) => {
         fromId: from.id, toId: to.id, fromName: getComponentLabel(from), toName: getComponentLabel(to),
         waypoints,
     };
-    if (!fitsCanvasBounds(getCanvasItemBounds(line), props.canvasBoundary)) {
-        emit("add-log", "有限画布：传送带拐点需要留在边界内。");
-        return;
-    }
-    if (hasWallRouteCollision(props.placedComponents, [line])) {
-        emit("add-log", "传送带：请从围墙出口通过。");
-        return;
-    }
+
     emit("component-placed", line);
     emit("add-log", '新建对象，类型：connectionLine，编号：' + getComponentLabel(line) + '，连接：' + line.fromName + ' → ' + line.toName);
     clearConnectionDraft();
@@ -2137,7 +1839,6 @@ const handleMouseDown = async (e) => {
     clickStart = e.button === 0 && !editingId.value
         ? {target: getClickTarget(e), x: e.clientX, y: e.clientY} : null;
     if (!clickStart?.target) previousCanvasClick = null;
-    clearWorkpieceHover();
     if (e.button === 2 && (connectionLineMode.value || agvPathMode.value)) {
         e.preventDefault();
         if (agvPathMode.value) cancelAGVPathDraft();
@@ -2169,17 +1870,13 @@ const handleMouseDown = async (e) => {
     // 点击站点或端口开始和结束路径，其余位置添加拐点。
     if (agvPathMode.value) {
         const pos = getCanvasMousePosition(e);
-        if (!isInsideCanvas(pos)) return;
+
         const endpoint = findAgvEndpoint(pos);
         const start = agvStartEndpoint.value;
 
         if (!start) {
             if (!endpoint) {
                 emit("add-log", "AGV 路径：请点击站点或已启用的 AGV 上下料点");
-                return;
-            }
-            if (!fitsCanvasBounds(getCanvasItemBounds({type: 'AGVpath', nodes: [endpoint.point]}), props.canvasBoundary)) {
-                emit("add-log", "有限画布：起点附近没有足够空间放置 AGV 通道。");
                 return;
             }
 
@@ -2202,7 +1899,7 @@ const handleMouseDown = async (e) => {
 
         // 点击空白处或其他控件：添加拐点
         // 对齐到小网格线交点
-        const point = snapCanvasPoint(pos, DEFAULT_PATH_WIDTH / 2);
+        const point = snapCanvasPoint(pos);
         if (!point) return;
 
         // 添加拐点到路径（世界坐标，米）
@@ -2215,7 +1912,7 @@ const handleMouseDown = async (e) => {
 
     if (connectionLineMode.value) {
         const pos = getCanvasMousePosition(e);
-        if (isInsideCanvas(pos)) placeConnectionPoint(pos);
+        placeConnectionPoint(pos);
         return;
     }
 
@@ -2304,7 +2001,6 @@ const handleMouseDown = async (e) => {
                     y: item.y,
                     bounds: getCollisionFootprint(item) ?? getComponentFootprint(item)
                 }));
-            dragFootprint = getCanvasMoveBounds(new Set(dragOrigins.map(item => item.id)), props.placedComponents);
             emit("canvas-drag-start");
         } else {
             emit("select-component", hit.id);
@@ -2314,17 +2010,12 @@ const handleMouseDown = async (e) => {
 
     const control = props.activeControl;
     const {type} = control;
-    const isDuplicateAgvConfiguration = () => type === AGV_CONFIGURATION_TYPE && findAgvConfiguration(props.placedComponents);
-    if (isDuplicateAgvConfiguration()) {
-        emit("add-log", DUPLICATE_AGV_CONFIGURATION_MESSAGE);
-        return;
-    }
 
     // 使用点击时的世界坐标，平移或恢复全局视图后无需先移动鼠标。
     const position = getCanvasMousePosition(e);
     const anchor = getPlacementAnchor(position, e);
     if (!anchor) {
-        if (isInsideCanvas(position)) emit("add-log", "无法放置：这里没有足够的空闲空间。");
+        emit("add-log", "无法放置：这里没有足够的空闲空间。");
         return;
     }
     const anchorX = anchor.x;
@@ -2380,19 +2071,12 @@ const handleMouseDown = async (e) => {
 
     const finalX = componentX;
     const finalY = componentY;
-
-    // 预加载图片
-    const triangleVertices = type === TRIANGULAR_OBSTACLE_TYPE ? getLocalTriangleVertices({}) : undefined;
     if (!OBSTACLE_COMPONENT_TYPES.has(type)) {
         await preloadImage(control.icon);
         if (props.activeControl !== control) return;
-        if (isDuplicateAgvConfiguration()) {
-            emit("add-log", DUPLICATE_AGV_CONFIGURATION_MESSAGE);
-            return;
-        }
     }
-    const bounds = getCollisionFootprint({...defaultSize, type, x: finalX, y: finalY, triangleVertices});
-    if (!fitsCanvasBounds(bounds, props.canvasBoundary) || props.placedComponents.some(item => {
+    const bounds = getCollisionFootprint({...defaultSize, type, x: finalX, y: finalY});
+    if (props.placedComponents.some(item => {
         const obstacle = getCollisionFootprint(item);
         return obstacle && footprintsOverlap(bounds, obstacle);
     })) return;
@@ -2416,12 +2100,7 @@ const handleMouseDown = async (e) => {
         width: defaultSize.width,
         height: defaultSize.height,
         shadowColor: DEFAULT_COMPONENT_SHADOW_COLORS[type],
-        ...(triangleVertices ? {triangleVertices} : {}),
     };
-    if (type === RECTANGULAR_WALL_TYPE && hasWallRouteCollision(props.placedComponents, [component])) {
-        emit("add-log", "无法放置：墙体会挡住已有的传送带或 AGV 路径。");
-        return;
-    }
     emit("component-placed", component);
 
     // 输出日志：新建对象，类型：<type>，编号：<name><序号>
@@ -2441,8 +2120,6 @@ const handleMouseDown = async (e) => {
 };
 
 const handleMouseMove = (e) => {
-    workpieceHoverPointer = {clientX: e.clientX, clientY: e.clientY, buttons: e.buttons ?? 0};
-    updateWorkpieceTooltip();
     alignmentGuides.value = [];
     hoveredObstacleAxis.value = null;
     if (panning.value && panStart) {
@@ -2460,14 +2137,8 @@ const handleMouseMove = (e) => {
     }
 
     if (obstacleResize.value) {
-        const {id, axis, direction, edge, grab, index, vertex, center, radius, grabRadius} = obstacleResize.value;
-        if (axis === 'vertex') {
-            const point = clampCanvasPoint({
-                x: vertex.x + snapToStep(pos.x - grab.x),
-                y: vertex.y + snapToStep(pos.y - grab.y),
-            }, props.canvasBoundary);
-            if (point) emit('update-component-position', {id, triangleVertex: {index, point}});
-        } else if (axis === 'radius') {
+        const {id, axis, direction, edge, grab, center, radius, grabRadius} = obstacleResize.value;
+        if (axis === 'radius') {
             const delta = Math.hypot(pos.x - center.x, pos.y - center.y) - grabRadius;
             emit('resize-obstacle-edge', {id, axis, radius: radius + snapToStep(delta)});
         } else {
@@ -2501,9 +2172,8 @@ const handleMouseMove = (e) => {
             }
         }
 
-        const padding = path.type === 'AGVpath' ? getPathWidth(path) / 2 : 0;
-        const point = clampCanvasPoint({x: newX, y: newY}, props.canvasBoundary, padding);
-        if (!point || (corner.x === point.x && corner.y === point.y)) return;
+        const point = {x: newX, y: newY};
+        if (corner.x === point.x && corner.y === point.y) return;
         if (path.type === 'connectionLine') {
             emit('update-component-position', {id: path.id, connectionCorner: {index, point}});
         } else {
@@ -2520,14 +2190,14 @@ const handleMouseMove = (e) => {
     if (agvPathMode.value && agvStartEndpoint.value) {
         const endpoint = findAgvEndpoint(pos);
         tempAGVPoint.value = endpoint
-            ? clampCanvasPoint(endpoint.point, props.canvasBoundary, DEFAULT_PATH_WIDTH / 2)
-            : snapCanvasPoint(pos, DEFAULT_PATH_WIDTH / 2);
+            ? endpoint.point
+            : snapCanvasPoint(pos);
         drawGrid();
         return;
     }
 
     if (connectionLineMode.value && firstPort.value) {
-        tempLineEnd.value = findConnectionPort(pos)?.point ?? clampCanvasPoint(pos, props.canvasBoundary);
+        tempLineEnd.value = findConnectionPort(pos)?.point ?? pos;
         drawGrid();
         return;
     }
@@ -2566,16 +2236,27 @@ const handleMouseMove = (e) => {
             {width, height, x: minX + rawX - dragOriginX.value, y: minY + rawY - dragOriginY.value},
             {width, height, x: minX + newX - dragOriginX.value, y: minY + newY - dragOriginY.value},
             movingIds, e, lockedAxis,
+            dragOrigins.map(({bounds}) => ({...bounds,
+                x: bounds.x + (lockedAxis === 'x' ? newX : rawX) - dragOriginX.value,
+                y: bounds.y + (lockedAxis === 'y' ? newY : rawY) - dragOriginY.value})),
         );
         const offset = {x: aligned.x - minX, y: aligned.y - minY};
-        const bounded = clampCanvasOffset(dragFootprint, offset, props.canvasBoundary);
-        if (!bounded) return;
         const from = {x: draggedComponent.x - dragOriginX.value, y: draggedComponent.y - dragOriginY.value};
         const moving = dragOrigins.map(({bounds}) => ({...bounds, x: bounds.x + from.x, y: bounds.y + from.y}));
         const obstacles = props.placedComponents.filter(item => !movingIds.has(item.id)).map(getCollisionFootprint).filter(Boolean);
-        const traveled = resolveComponentDrag(moving, obstacles, {x: bounded.x - from.x, y: bounded.y - from.y});
+        let traveled = resolveComponentDrag(moving, obstacles, {x: offset.x - from.x, y: offset.y - from.y}, {lockedAxis});
+        if (alignmentGuides.value.length && Math.hypot(
+            traveled.x - (offset.x - from.x), traveled.y - (offset.y - from.y)) > 1e-8) {
+            // 吸附目标被阻挡时，退回鼠标的网格位移，避免吸附持续把控件压向障碍物。
+            const unsnapped = {x: newX - dragOriginX.value, y: newY - dragOriginY.value};
+            traveled = resolveComponentDrag(moving, obstacles,
+                {x: unsnapped.x - from.x, y: unsnapped.y - from.y}, {lockedAxis});
+            alignmentGuides.value = [];
+        }
         const allowed = {x: from.x + traveled.x, y: from.y + traveled.y};
-        alignmentGuides.value = alignmentGuides.value.filter(guide => Math.abs(offset[guide.axis] - allowed[guide.axis]) < 1e-8);
+        alignmentGuides.value = alignmentGuides.value.filter(guide => guide.axis === 'edge'
+            ? Math.hypot(offset.x - allowed.x, offset.y - allowed.y) < 1e-8
+            : Math.abs(offset[guide.axis] - allowed[guide.axis]) < 1e-8);
         newX = Number((dragOriginX.value + allowed.x).toFixed(10));
         newY = Number((dragOriginY.value + allowed.y).toFixed(10));
 
@@ -2633,7 +2314,6 @@ const endDrag = () => {
     dragId.value = null;
     dragMoved.value = false;
     dragOrigins = [];
-    dragFootprint = null;
     shiftClickId = null;
     keepSelectionOnClick = false;
 };
@@ -2692,13 +2372,11 @@ const handleMouseUp = (e) => {
 };
 
 const handlePointerCancel = () => {
-    clearWorkpieceHover();
     cancelSelectionBox();
     handleMouseUp();
 };
 
 const handleMouseLeave = () => {
-    clearWorkpieceHover();
     alignmentGuides.value = [];
     hoveredObstacleAxis.value = null;
     // 鼠标离开画布时隐藏自定义光标
@@ -2720,13 +2398,9 @@ const handleMouseLeave = () => {
     drawGrid();
 };
 
-const handleMouseEnter = (event) => {
+const handleMouseEnter = () => {
     // 鼠标进入画布
     mouseInsideCanvas.value = true;
-    if (event) {
-        workpieceHoverPointer = {clientX: event.clientX, clientY: event.clientY, buttons: event.buttons ?? 0};
-        updateWorkpieceTooltip();
-    }
 };
 
 // 缩放只改变视图，鼠标下面的世界坐标保持不变。
@@ -2757,8 +2431,8 @@ const centerOrigin = () => {
 };
 
 // 按指定对象的真实范围适配视图，全局恢复和模型树定位共用。
-const fitComponentsInView = (components, {maxScale = 100, minExtent = 3, boundary = null} = {}) => {
-    const points = boundary ? [boundary, {x: boundary.x + boundary.width, y: boundary.y + boundary.height}] : [];
+const fitComponentsInView = (components, {maxScale = 100, minExtent = 3} = {}) => {
+    const points = [];
     let labelPadding = 48;
     const ctx = canvas.value?.getContext("2d");
     if (ctx) ctx.font = LABEL_FONT;
@@ -2773,18 +2447,12 @@ const fitComponentsInView = (components, {maxScale = 100, minExtent = 3, boundar
         if (component.type === "AGVpath") {
             const bounds = getPathBounds(component);
             if (bounds) points.push({x: bounds.minX, y: bounds.minY}, {x: bounds.maxX, y: bounds.maxY});
-        } else if (component.type === 'workpiece' && component.angle) {
-            const center = component.position ?? {x: component.x + component.width / 2, y: component.y + component.height / 2};
-            const radians = component.angle * Math.PI / 180;
-            const halfWidth = (Math.abs(component.width * Math.cos(radians)) + Math.abs(component.height * Math.sin(radians))) / 2;
-            const halfHeight = (Math.abs(component.width * Math.sin(radians)) + Math.abs(component.height * Math.cos(radians))) / 2;
-            points.push({x: center.x - halfWidth, y: center.y - halfHeight}, {x: center.x + halfWidth, y: center.y + halfHeight});
         } else {
             const bounds = getComponentFootprint(component);
             points.push({x: bounds.x, y: bounds.y});
             points.push({x: bounds.x + bounds.width, y: bounds.y + bounds.height});
         }
-        if (ctx && component.type !== 'workpiece') {
+        if (ctx) {
             labelPadding = Math.max(labelPadding, ctx.measureText(getComponentLabel(component)).width + 24);
         }
     });
@@ -2810,8 +2478,7 @@ const fitComponentsInView = (components, {maxScale = 100, minExtent = 3, boundar
 const resetZoom = () => {
     alignmentGuides.value = [];
     if (editingId.value) commitLabelEdit();
-    const visibleParts = (props.workpieces ?? []).filter(part => !part.stackHidden);
-    if (!fitComponentsInView([...props.placedComponents, ...visibleParts], {boundary: props.canvasBoundary})) centerOrigin();
+    if (!fitComponentsInView(props.placedComponents)) centerOrigin();
     showCursor.value = false;
     drawGrid();
 };
@@ -2832,11 +2499,8 @@ const focusComponent = (id) => {
 
 defineExpose({resetZoom, focusComponent, undoDraftPoint, finishCanvasDrag});
 
-watch(() => props.workpieces, () => drawGrid());
-watch(() => props.agvs, () => drawGrid());
-watch(() => props.showCoordinateSystem, () => drawGrid());
-watch(() => props.canvasBoundary, () => {
-    showCursor.value = false;
+watch(() => [props.showCoordinateSystem, props.showGrid, props.showNames], () => {
+    if (props.showNames === false) editingId.value = null;
     drawGrid();
 });
 
@@ -2854,12 +2518,12 @@ watch(
         }
 
         if (firstPort.value && (!props.placedComponents.includes(firstPort.value.component) ||
-            !areComponentPortsEnabled(firstPort.value.component, 'conveyor'))) clearConnectionDraft();
+            !areComponentPortsEnabled(firstPort.value.component, firstPort.value.key))) clearConnectionDraft();
         const start = agvStartEndpoint.value;
         if (start) {
             const component = props.placedComponents.find(item => item.id === start.component.id);
             const point = getAgvEndpointPosition(component, start.portKey);
-            if (!point || (start.portKey && !areComponentPortsEnabled(component, 'agv'))) clearAGVPathDraft();
+            if (!point || (start.portKey && !areComponentPortsEnabled(component, start.portKey))) clearAGVPathDraft();
             else {
                 start.component = component;
                 agvPathPoints.value[0] = point;
@@ -2912,8 +2576,6 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
-    workpieceTooltip?.dispose();
-    workpieceTooltip = null;
     cancelScheduledDraw();
     resizeObserver?.disconnect();
     window.removeEventListener("keydown", handleCanvasKeyDown);
@@ -2982,15 +2644,6 @@ canvas {
     outline: none;
     touch-action: none;
 }
-
-.workpiece-tooltip-anchor {
-    position: fixed;
-    width: 1px;
-    height: 1px;
-    pointer-events: none;
-}
-
-:global(.workpiece-source-tooltip) { pointer-events: none; }
 
 /* 名称标签改名输入框：覆盖在标签原位，字体与画布绘制保持一致 */
 .label-editor {

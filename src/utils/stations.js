@@ -1,6 +1,5 @@
-import {DEFAULT_TRIANGLE_SIZE, TRIANGULAR_OBSTACLE_TYPE} from './triangleObstacle.js';
+
 import {CIRCULAR_OBSTACLE_TYPE, getCircleRadius} from './componentAppearance.js';
-import {getWallOuterBounds, getWallSettings, RECTANGULAR_WALL_TYPE} from './rectangularWall.js';
 
 // 站点的 x/y 始终表示中心，尺寸以米保存。
 export const STATION_TYPES = [
@@ -12,7 +11,7 @@ export const STATION_TYPES = [
 export const DEFAULT_STATION_SIZE = { width: 3, height: 3 };
 
 export const getStationType = (component) =>
-  STATION_TYPES.find((type) => type.value === component?.stationType) || STATION_TYPES[0];
+  STATION_TYPES.find((type) => type.value === component?.stationType) || STATION_TYPES.find(type => type.value === 'junction');
 
 // 每种站点独立编号；删除或转出分类后，空出的序号可再次使用。
 export const getNextStationIndex = (components, stationType, excludedId) => {
@@ -27,16 +26,9 @@ export const getNextStationIndex = (components, stationType, excludedId) => {
 
 // 同时兼容原来没有尺寸的站点。
 export const getComponentBounds = (component) => {
-  if (component.type === RECTANGULAR_WALL_TYPE) {
-    const {width, height} = getWallSettings(component);
-    return {x: component.x, y: component.y, width, height};
-  }
   if (component.type === CIRCULAR_OBSTACLE_TYPE) {
     const diameter = 2 * getCircleRadius(component);
     return {x: component.x, y: component.y, width: diameter, height: diameter};
-  }
-  if (component.type === TRIANGULAR_OBSTACLE_TYPE && !component.triangleVertices) {
-    return {x: component.x, y: component.y, ...DEFAULT_TRIANGLE_SIZE};
   }
   const isStation = component.type === "node";
   const width = isStation ? (component.width > 0 ? component.width : DEFAULT_STATION_SIZE.width) : (component.width ?? 0);
@@ -61,11 +53,32 @@ export const getComponentQuarterTurns = (component) => {
   return Number.isInteger(turns) ? ((turns % 4) + 4) % 4 : 0;
 };
 
+export const getComponentRotationDegrees = (component) => {
+  const extra = Number.isFinite(component?.rotationAngle)
+    ? component.rotationAngle : 0;
+  return ((getComponentQuarterTurns(component) * 90 + extra) % 360 + 360) % 360;
+};
+
+const ROTATABLE_PRODUCTION_TYPES = new Set([
+  'node',
+  'systemInput', 'systemOutput', 'workstation', 'parallelWorkstation',
+  'assemblyWorkstation', 'disassemblyWorkstation', 'buffer',
+]);
+
 export const getComponentFootprint = (component) => {
-  if (component.type === RECTANGULAR_WALL_TYPE) return getWallOuterBounds(component);
+  if (component.type === 'node' && getStationType(component).value === 'junction') {
+    return {x: component.x, y: component.y, width: 0, height: 0};
+  }
   const bounds = getComponentBounds(component);
-  if (component.type === TRIANGULAR_OBSTACLE_TYPE || component.type === CIRCULAR_OBSTACLE_TYPE ||
-      getComponentQuarterTurns(component) % 2 === 0) return bounds;
+  if (component.type === CIRCULAR_OBSTACLE_TYPE) return bounds;
+  if (ROTATABLE_PRODUCTION_TYPES.has(component.type)) {
+    const angle = getComponentRotationDegrees(component) * Math.PI / 180;
+    const width = Math.abs(bounds.width * Math.cos(angle)) + Math.abs(bounds.height * Math.sin(angle));
+    const height = Math.abs(bounds.width * Math.sin(angle)) + Math.abs(bounds.height * Math.cos(angle));
+    const center = getComponentCenter(component);
+    return {x: center.x - width / 2, y: center.y - height / 2, width, height};
+  }
+  if (getComponentQuarterTurns(component) % 2 === 0) return bounds;
   const {x, y} = getComponentCenter(component);
   return {
     x: x - bounds.height / 2,

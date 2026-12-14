@@ -1,7 +1,7 @@
 import {getComponentCenter} from './stations.js';
 import {RESIZABLE_COMPONENT_TYPES_WITHOUT_PORTS} from './componentAppearance.js';
 import {areComponentPortsEnabled, getComponentPortPosition} from './componentPorts.js';
-import {getPathParameters, pointOnPathSegment} from './agvPath.js';
+import {getPathParameters} from './agvPath.js';
 
 export const DEFAULT_WORKPIECE_SPEED = 1;
 export const DEFAULT_CONVEYOR_WIDTH = 1;
@@ -11,7 +11,7 @@ export function getConveyorWidth(line) {
     return Number.isFinite(line?.conveyorWidth) && line.conveyorWidth > 0 ? line.conveyorWidth : DEFAULT_CONVEYOR_WIDTH;
 }
 
-// 绘制、属性和运送统一使用起点的下料点及终点的上料点。
+// 绘制和属性统一使用起点的下料点及终点的上料点。
 export function getConnectionGeometry(line, components) {
     if (line?.type !== 'connectionLine') return null;
     const from = components.find(component => component.id === line.fromId);
@@ -24,7 +24,7 @@ export function getConnectionGeometry(line, components) {
     const waypoints = line.waypoints ?? [];
     const nodes = [start, ...waypoints, end];
     const path = getPathParameters(nodes, line);
-    const enabled = areComponentPortsEnabled(from, 'conveyor') && areComponentPortsEnabled(to, 'conveyor');
+    const enabled = areComponentPortsEnabled(from, 'unloadPoint') && areComponentPortsEnabled(to, 'loadPoint');
     return Number.isFinite(path?.length) ? {from, to, start, end, enabled, ...path} : null;
 }
 
@@ -35,26 +35,6 @@ export function getEditableRouteGeometry(item, components) {
     const from = components.find(component => component.id === item.fromId);
     const to = components.find(component => component.id === item.toId);
     return {...path, from, to};
-}
-
-export function getPointOnConnection(route, distance) {
-    let remaining = Math.max(0, distance);
-    let last = null;
-    for (const segment of route.segments) {
-        if (!segment.length) continue;
-        if (remaining <= segment.length) {
-            const point = pointOnPathSegment(segment, remaining / segment.length);
-            const angle = segment.angle ?? Math.atan2(point.uy, point.ux) * 180 / Math.PI;
-            return {x: point.x, y: point.y, angle};
-        }
-        remaining -= segment.length;
-        last = segment;
-    }
-    if (last?.type === 'arc') {
-        const {ux, uy} = pointOnPathSegment(last, 1);
-        return {...route.end, angle: Math.atan2(uy, ux) * 180 / Math.PI};
-    }
-    return {...route.end, angle: last?.angle ?? route.angle};
 }
 
 export function getConnectionSegmentMove(route, index, {length, angle}, item) {

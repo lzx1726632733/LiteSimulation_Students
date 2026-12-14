@@ -1,13 +1,12 @@
-// 路径由中心线与实际通道宽度定义，所有几何量均以米保存。
-export const DEFAULT_PATH_WIDTH = 1;
+// 路径仅表示中心线，没有物理宽度。保留零宽度接口以兼容旧模型。
+export const DEFAULT_PATH_WIDTH = 0;
 export const AGV_PATH_DIRECTIONS = ['forward', 'reverse', 'bidirectional'];
 export const getAgvPathDirection = path => AGV_PATH_DIRECTIONS.includes(path?.travelDirection)
     ? path.travelDirection : 'forward';
 const EPS = 1e-9;
 const TAU = Math.PI * 2;
 
-export const getPathWidth = (path) =>
-  Number.isFinite(path.pathWidth) && path.pathWidth > 0 ? path.pathWidth : DEFAULT_PATH_WIDTH;
+export const getPathWidth = () => 0;
 
 export const getPathCorner = (nodes, i) => {
   const a = nodes[i - 1], b = nodes[i], c = nodes[i + 1];
@@ -130,10 +129,10 @@ export const distanceToPathSegment = (segment, x, y) => {
   return Math.hypot(x - start.x - along * ux, y - start.y - along * uy);
 };
 
-// 与 butt 端帽、round 接角的通道区域一致；允许调用方加入少量屏幕抓取余量。
+// 按中心线命中，调用方可加入屏幕抓取余量，旧模型的宽度不参与计算。
 export const isPointInPathArea = (path, x, y, margin = 0) => {
   const segments = buildPathGeometry(path);
-  const half = getPathWidth(path) / 2 + margin;
+  const half = margin + EPS;
   for (const segment of segments) {
     if (segment.type === "line") {
       const p = pointOnPathSegment(segment, 0);

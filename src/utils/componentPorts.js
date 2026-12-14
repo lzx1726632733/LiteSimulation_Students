@@ -1,5 +1,5 @@
 import {RESIZABLE_COMPONENT_TYPES, RESIZABLE_COMPONENT_TYPES_WITHOUT_PORTS} from './componentAppearance.js';
-import {getComponentBounds, getComponentCenter, getComponentFootprint, getComponentQuarterTurns} from './stations.js';
+import {getComponentBounds, getComponentCenter, getComponentFootprint, getComponentRotationDegrees} from './stations.js';
 
 export const COMPONENT_PORT_COLORS = {load: '#16a34a', unload: '#dc2626'};
 const PORT_GROUP_FIELDS = {conveyor: 'conveyorPortsEnabled', agv: 'agvPortsEnabled'};
@@ -16,23 +16,33 @@ export function getComponentPorts(component) {
     return PORTS.filter(port => port.excludedType !== type);
 }
 
-export function areComponentPortsEnabled(component, group) {
-    const enabled = component?.[PORT_GROUP_FIELDS[group]];
-    return group === 'conveyor' ? enabled !== false : enabled === true;
-}
-
-export function setComponentPortsEnabled(component, group, enabled) {
-    if (typeof enabled !== 'boolean' || !getComponentPorts(component).some(port => port.group === group)) return;
-    component[PORT_GROUP_FIELDS[group]] = enabled;
-}
-
-function rotateOffset({x, y}, turns) {
-    switch (turns) {
-        case 1: return {x: y || 0, y: -x || 0};
-        case 2: return {x: -x || 0, y: -y || 0};
-        case 3: return {x: -y || 0, y: x || 0};
-        default: return {x, y};
+export function areComponentPortsEnabled(component, key) {
+    const ports = getComponentPorts(component);
+    const port = ports.find(port => port.key === key);
+    if (port) {
+        const enabled = component[`${key}Enabled`];
+        // 旧模型只有分组开关；未单独设置的料点继承旧状态。
+        return typeof enabled === 'boolean' ? enabled : component[PORT_GROUP_FIELDS[port.group]] === true;
     }
+    const groupPorts = ports.filter(port => port.group === key);
+    return groupPorts.length > 0 && groupPorts.every(port => areComponentPortsEnabled(component, port.key));
+}
+
+export function setComponentPortsEnabled(component, key, enabled) {
+    if (typeof enabled !== 'boolean') return;
+    const ports = getComponentPorts(component);
+    if (ports.some(port => port.key === key)) {
+        component[`${key}Enabled`] = enabled;
+        return;
+    }
+    // 保留旧调用的分组设置能力；界面只传具体料点 key。
+    for (const port of ports.filter(port => port.group === key)) component[`${port.key}Enabled`] = enabled;
+}
+
+function rotateOffsetDegrees({x, y}, degrees) {
+    const radians = -degrees * Math.PI / 180;
+    const cosine = Math.cos(radians), sine = Math.sin(radians);
+    return {x: x * cosine - y * sine, y: x * sine + y * cosine};
 }
 
 function fitOffset(point, {width, height}) {
@@ -63,7 +73,7 @@ export function getLocalComponentPorts(component) {
 export function getComponentPortOffset(component, key) {
     const port = getComponentPorts(component).find(entry => entry.key === key);
     if (!port) return null;
-    return rotateOffset(localOffset(component, port, getComponentBounds(component)), getComponentQuarterTurns(component));
+    return rotateOffsetDegrees(localOffset(component, port, getComponentBounds(component)), getComponentRotationDegrees(component));
 }
 
 export function getComponentPortPosition(component, key) {
@@ -85,14 +95,15 @@ export function formatAgvEndpointLabel(componentLabel, portKey) {
 }
 
 export function isValidComponentPortOffset(component, point) {
-    const {width, height} = getComponentFootprint(component);
-    return Number.isFinite(point?.x) && Number.isFinite(point?.y) &&
-        Math.abs(point.x) <= width / 2 && Math.abs(point.y) <= height / 2;
+    if (!Number.isFinite(point?.x) || !Number.isFinite(point?.y)) return false;
+    const local = rotateOffsetDegrees(point, -getComponentRotationDegrees(component));
+    const {width, height} = getComponentBounds(component);
+    return Math.abs(local.x) <= width / 2 && Math.abs(local.y) <= height / 2;
 }
 
 export function setComponentPortOffset(component, key, point) {
     if (!getComponentPorts(component).some(port => port.key === key) || !isValidComponentPortOffset(component, point)) return;
-    component[key] = rotateOffset(point, (4 - getComponentQuarterTurns(component)) % 4);
+    component[key] = rotateOffsetDegrees(point, -getComponentRotationDegrees(component));
 }
 
 export function fitComponentPorts(component, previousPorts) {
