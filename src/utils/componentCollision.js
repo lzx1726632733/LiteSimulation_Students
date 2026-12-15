@@ -1,12 +1,20 @@
 import {getComponentFootprint, getComponentBounds, getComponentCenter, getComponentRotationDegrees} from './stations.js';
 import {CIRCULAR_OBSTACLE_TYPE} from './componentAppearance.js';
+import {getShapeOutline} from './stations.js';
+import {convexParts, insideOutline} from './shapeGeometry.js';
 
 const EPSILON = 1e-8;
 
 export function getCollisionFootprint(component) {
     if (component.type === 'connectionLine' || component.type === 'AGVpath') return null;
     const bounds = getComponentFootprint(component);
-    if (Number.isFinite(component.rotationAngle) || component.quarterTurns) {
+    if (component.shape?.kind === 'circle') {
+        bounds.radius = bounds.width / 2;
+    } else if (component.shape && bounds.width && bounds.height) {
+        bounds.vertices = getShapeOutline(component).map(p => ({x: p.x - bounds.x, y: p.y - bounds.y}));
+        const parts = convexParts(bounds.vertices);
+        if (parts.length > 1) bounds.parts = parts;
+    } else if (Number.isFinite(component.rotationAngle) || component.quarterTurns) {
         const local = getComponentBounds(component);
         const center = getComponentCenter(component);
         const radians = -getComponentRotationDegrees(component) * Math.PI / 180;
@@ -30,12 +38,17 @@ function overlapSize(a, b, axis, dimension) {
     return Math.min(a[axis] + a[dimension], b[axis] + b[dimension]) - Math.max(a[axis], b[axis]);
 }
 
+function pieces(bounds) {
+    return bounds.parts ? bounds.parts.map(vertices => ({...bounds, parts: null, vertices})) : [bounds];
+}
+
 export function footprintsOverlap(a, b) {
     if (overlapSize(a, b, 'x', 'width') <= EPSILON || overlapSize(a, b, 'y', 'height') <= EPSILON) return false;
     if (a.radius || b.radius) {
         const [circle, obstacle] = a.radius ? [a, b] : [b, a];
         return distanceToCollisionFootprint(circleCenter(circle), obstacle) < circle.radius - EPSILON;
     }
+    if (a.parts || b.parts) return pieces(a).some(left => pieces(b).some(right => footprintsOverlap(left, right)));
     return !(a.vertices || b.vertices) || polygonAxes(a, b).every(axis => {
         const [aMin, aMax] = project(a, axis);
         const [bMin, bMax] = project(b, axis);
@@ -56,7 +69,8 @@ export function distanceToCollisionFootprint(point, footprint) {
         return Math.max(0, Math.hypot(point.x - center.x, point.y - center.y) - footprint.radius);
     }
     const vertices = polygonVertices(footprint);
-    let positive = false, negative = false, nearest = Infinity;
+    if (insideOutline(point, vertices)) return 0;
+    let nearest = Infinity;
     for (let i = 0; i < vertices.length; i++) {
         const start = vertices[i];
         const end = vertices[(i + 1) % vertices.length];
@@ -65,13 +79,10 @@ export function distanceToCollisionFootprint(point, footprint) {
         if (!length) continue;
         const ux = dx / length, uy = dy / length;
         const x = point.x - start.x, y = point.y - start.y;
-        const cross = ux * y - uy * x;
-        positive ||= cross > 0;
-        negative ||= cross < 0;
         const along = Math.max(0, Math.min(length, x * ux + y * uy));
         nearest = Math.min(nearest, Math.hypot(x - along * ux, y - along * uy));
     }
-    return positive && negative ? nearest : 0;
+    return nearest;
 }
 
 function polygonAxes(a, b) {
@@ -177,6 +188,14 @@ function firstCircleContact(moving, obstacle, offset) {
 function firstContact(moving, obstacle, offset) {
     if (footprintsOverlap(moving, obstacle)) return null;
     if (moving.radius || obstacle.radius) return firstCircleContact(moving, obstacle, offset);
+    if (moving.parts || obstacle.parts) {
+        let earliest = null;
+        for (const a of pieces(moving)) for (const b of pieces(obstacle)) {
+            const hit = firstContact(a, b, offset);
+            if (hit && (!earliest || hit.time < earliest.time)) earliest = hit;
+        }
+        return earliest;
+    }
     if (moving.vertices || obstacle.vertices) {
         let entry = -Infinity, exit = Infinity, normal;
         for (const axis of polygonAxes(moving, obstacle)) {

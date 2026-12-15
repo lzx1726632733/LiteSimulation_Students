@@ -159,9 +159,9 @@ function openConnectionRadius(row) { emit('open-dialog', {itemId: props.selected
 }
 .path-direction-control::before { transition: none; }
 
-.agv-fields { display: grid; gap: 14px; min-width: 520px; padding: 8px 0; font-size: 13px; }
-.prop-row { display: grid; grid-template-columns: 104px minmax(0, 1fr); gap: 8px; align-items: center; }
+.agv-fields { display: grid; gap: 14px; min-width: 460px; padding: 8px 0; font-size: 13px; }
+.prop-row { display: grid; grid-template-columns: var(--label) minmax(0, 1fr) var(--unit); gap: 8px; align-items: center; }
 .prop-key { color: #6b7280; text-align: right; white-space: nowrap; }
 .agv-fields .path-direction-control { box-sizing: border-box; width: 100%; max-width: none; }
-.agv-fields .connection-table { margin-left: 112px; width: calc(100% - 112px); }
+.agv-fields .connection-table { margin-left: calc(var(--label) + var(--gap)); width: calc(100% - var(--label) - var(--unit) - 2 * var(--gap)); }
 </style>

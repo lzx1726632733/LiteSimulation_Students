@@ -56,6 +56,9 @@
 </template>
 
 <script setup>
+import {supportsPropertyDialog} from '../config/properties/index.js';
+import {insideOutline, shapeIconPosition} from '../utils/shapeGeometry.js';
+import {getShapeOutline} from '../utils/stations.js';
 import {ref, onMounted, onBeforeUnmount, nextTick, computed, watch} from "vue";
 import {getComponentLabel} from "../utils/componentLabel.js";
 import {alignBounds, alignPolygonEdges} from "../utils/alignment.js";
@@ -635,6 +638,11 @@ const drawSingleComponent = (ctx, component) => {
         return;
     }
 
+    if (component.shape && !(component.type === 'node' && getStationType(component).value === 'junction')) {
+        drawCustomShape(ctx, component);
+        drawComponentLabel(ctx, component);
+        return;
+    }
     // 站点按实际尺寸绘制，并以类型颜色区分。
     if (component.type === "node") {
         drawNodeComponent(ctx, component);
@@ -714,6 +722,41 @@ const drawSingleComponent = (ctx, component) => {
     // 在图片下方绘制控件名称（如：输入1）
     drawComponentLabel(ctx, component);
 };
+
+function drawCustomShape(ctx, item) {
+    const selected = isComponentSelected(item.id);
+    const station = item.type === 'node' ? getStationType(item) : null;
+    const center = getComponentCenter(item);
+    const circle = item.shape.kind === 'circle';
+    const vertices = circle ? [] : getShapeOutline(item);
+    ctx.save();
+    ctx.beginPath();
+    if (circle) ctx.arc(toPx(center.x), toScreenY(center.y), toPx(item.width / 2), 0, Math.PI * 2);
+    else {
+        vertices.forEach(({x, y}, i) => {
+            if (!i) ctx.moveTo(toPx(x), toScreenY(y));
+            else ctx.lineTo(toPx(x), toScreenY(y));
+        });
+        ctx.closePath();
+    }
+    ctx.fillStyle = item.shadowColor || station?.fill || getDefaultShadowColor(item.type);
+    ctx.fill();
+    ctx.strokeStyle = selected ? '#2566fd' : (station?.color || '#8392a7');
+    ctx.lineWidth = selected ? 2 : 1;
+    ctx.stroke();
+    if (!station && !OBSTACLE_COMPONENT_TYPES.has(item.type) && item.icon) {
+        const img = imageCache.get(item.icon);
+        if (img?.complete) {
+            const anchor = shapeIconPosition(item.shape, item.width, item.height);
+            const size = Math.min(ICON_SIZE_PX, toPx(anchor.distance * 1.4));
+            ctx.clip();
+            ctx.translate(toPx(center.x), toScreenY(center.y));
+            ctx.rotate(getComponentRotationDegrees(item) * Math.PI / 180);
+            ctx.drawImage(img, toPx(anchor.x) - size / 2, -toPx(anchor.y) - size / 2, size, size);
+        } else if (!img) preloadImage(item.icon).then(() => drawGrid());
+    }
+    ctx.restore();
+}
 
 // 绘制已放置的控件
 // 先画控件，再画连接线，保证连接线显示在矩形区域之上
@@ -1298,7 +1341,8 @@ const hitTestComponent = (x, y) => {
             y >= bounds.y &&
             y <= bounds.y + bounds.height
         ) {
-            if (component.type === CIRCULAR_OBSTACLE_TYPE) {
+            if (component.shape && component.shape.kind !== 'circle' && !insideOutline({x, y}, getShapeOutline(component))) continue;
+            if (component.type === CIRCULAR_OBSTACLE_TYPE || component.shape?.kind === 'circle') {
                 const radius = bounds.width / 2;
                 if (Math.hypot(x - bounds.x - radius, y - bounds.y - radius) > radius) continue;
             }
@@ -1572,7 +1616,7 @@ const handleDoubleClick = (e) => {
     }
 
     const component = hitTestComponent(pos.x, pos.y);
-    if (['AGVpath', 'node', 'systemInput', 'workstation', 'parallelWorkstation', 'buffer', 'assemblyWorkstation', 'disassemblyWorkstation'].includes(component?.type)) {
+    if (supportsPropertyDialog(component?.type)) {
         emit("open-component-properties", component.id);
     }
 };
@@ -1674,7 +1718,7 @@ const hitTestObstacleBorder = (point) => {
             }
             continue;
         }
-        if (item.type !== RECTANGULAR_OBSTACLE_TYPE) continue;
+        if (item.type !== RECTANGULAR_OBSTACLE_TYPE || item.shape || item.lockedEdges?.length) continue;
         const {x, y, width, height} = getComponentFootprint(item);
         const right = x + width, top = y + height;
         const leftGap = Math.abs(point.x - x), rightGap = Math.abs(point.x - right);

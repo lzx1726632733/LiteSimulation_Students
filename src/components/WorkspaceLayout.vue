@@ -124,6 +124,7 @@
 </template>
 
 <script setup>
+import {supportsPropertyDialog} from '../config/properties/index.js';
 import {ref, computed, watch, onMounted, onBeforeUnmount} from 'vue'
 import ResourceSidebar from './ResourceSidebar.vue'
 import DesignCanvas from './DesignCanvas.vue'
@@ -137,7 +138,7 @@ import {INPUT_PROPERTY_DEFAULTS, isValidInputProperty, createInputRule, copyInpu
 import Dialog from './Dialog.vue'
 import ConsolePanel from './ConsolePanel.vue'
 import {getComponentLabel} from '../utils/componentLabel.js'
-import {STATION_TYPES, getStationType, getNextStationIndex, getComponentCenter, getComponentFootprint, getComponentQuarterTurns} from '../utils/stations.js'
+import {STATION_TYPES, getStationType, getNextStationIndex, getComponentCenter, getComponentFootprint, getComponentQuarterTurns, getShapeOutline} from '../utils/stations.js'
 import {CIRCULAR_OBSTACLE_TYPE, getCircleRadius, MIN_CIRCLE_RADIUS, RECTANGULAR_OBSTACLE_TYPE, RESIZABLE_COMPONENT_TYPES} from '../utils/componentAppearance.js'
 import {AGV_PATH_DIRECTIONS, getAgvPathDirection, getPathParameters} from '../utils/agvPath.js'
 import {menuControls} from "@/config/controlMenuData";
@@ -244,7 +245,7 @@ function closeComponentProperties() {
 
 function openComponentProperties(id) {
     const item = placedComponents.value.find(component => component.id === id)
-    if (!['AGVpath', 'node', 'systemInput', 'workstation', 'parallelWorkstation', 'buffer', 'assemblyWorkstation', 'disassemblyWorkstation'].includes(item?.type) || componentPropertiesId.value === id) return
+    if (!supportsPropertyDialog(item?.type) || componentPropertiesId.value === id) return
     if (componentPropertiesDialog.value) {
         componentPropertiesDialog.value.requestClose(() => { componentPropertiesId.value = id })
     } else {
@@ -253,14 +254,56 @@ function openComponentProperties(id) {
     }
 }
 
+function updateStationType(target, value) {
+    const station = STATION_TYPES.find(type => type.value === value)
+    if (!station || getStationType(target).value === value) return
+    target.index = getNextStationIndex(placedComponents.value, value, target.id)
+    target.stationType = value
+    target.name = station.label
+}
+
+function shapeDimensions(item, properties) {
+    const {width, height, shape = item.shape} = properties
+    if (item.lockedEdges?.length && properties.shape === undefined) return {}
+    if (shape?.kind !== 'circle') return {width, height}
+    const diameter = width ?? height
+    return {width: diameter, height: diameter}
+}
+
+// 轮廓归一化会改变外接框中心。按锁定端点的世界坐标补偿平移，并核对其他锁。
+function alignLockedEdges(before, after) {
+    if (!before.lockedEdges?.length) return true
+    const original = getShapeOutline(before)
+    const updated = getShapeOutline(after)
+    if (!updated.length || original.length !== updated.length) return false
+    const first = before.lockedEdges[0]
+    const dx = original[first].x - updated[first].x
+    const dy = original[first].y - updated[first].y
+    for (const edge of before.lockedEdges) {
+        for (const i of [edge, (edge + 1) % original.length]) {
+            if (Math.hypot(updated[i].x + dx - original[i].x, updated[i].y + dy - original[i].y) > 1e-8) return false
+        }
+    }
+    after.x += dx
+    after.y += dy
+    return true
+}
+
 function stageComponentProperties({id, ...properties}) {
     const item = componentPropertiesItem.value
     if (item?.id !== id) return
     const draft = {...componentPropertiesDraft.value}
+    if (properties.lockedEdges) draft.lockedEdges = properties.lockedEdges
     applyProductionProperties(draft, properties)
-    if (item.type === 'AGVpath') {
+    if (item.type === 'AGVpath' || item.type === 'connectionLine') {
+        const conveyor = item.type === 'connectionLine'
+        if (conveyor) {
+            if (Number.isFinite(properties.conveyorWidth) && properties.conveyorWidth > 0) draft.conveyorWidth = properties.conveyorWidth
+            if (Number.isFinite(properties.workpieceSpeed) && properties.workpieceSpeed >= 0) draft.workpieceSpeed = properties.workpieceSpeed
+            if (/^#[\da-f]{6}$/i.test(properties.shadowColor)) draft.shadowColor = properties.shadowColor
+        }
         if (['from', 'to'].includes(properties.affectedEndpoint)) draft.affectedEndpoint = properties.affectedEndpoint
-        if (AGV_PATH_DIRECTIONS.includes(properties.travelDirection)) draft.travelDirection = properties.travelDirection
+        if (!conveyor && AGV_PATH_DIRECTIONS.includes(properties.travelDirection)) draft.travelDirection = properties.travelDirection
         const geometry = getEditableRouteGeometry(draft, componentPropertiesComponents.value)
         if (geometry && properties.connectionRadius) {
             const {index, radius} = properties.connectionRadius
@@ -283,43 +326,39 @@ function stageComponentProperties({id, ...properties}) {
                         ...moving, x: Number((moving.x + point.x - anchor.x).toFixed(10)), y: Number((moving.y + point.y - anchor.y).toFixed(10)),
                     }}
                 }
-                draft.nodes = geometry.nodes.map((node, i) => i === nodeIndex ? point : {...node})
-                draft.segmentAngles = geometry.rows.filter(row => row.type === 'Line').map(row => row.index === edit.index ? update.angle : row.angle)
-                draft.cornerRadii = getPathParameters(draft.nodes, {...draft, cornerRadii: geometry.cornerRadii}).cornerRadii
+                const nodes = geometry.nodes.map((node, i) => i === nodeIndex ? point : {...node})
+                if (!conveyor) draft.nodes = nodes
+                else if (!endpoint) draft.waypoints = nodes.slice(1, -1)
+                if (conveyor && nodes.length === 2) draft.angle = update.angle
+                else draft.segmentAngles = geometry.rows.filter(row => row.type === 'Line').map(row => row.index === edit.index ? update.angle : row.angle)
+                draft.cornerRadii = getPathParameters(nodes, {...draft, cornerRadii: geometry.cornerRadii}).cornerRadii
             }
         }
-    }
-    if (item.type === 'node') {
-        const station = STATION_TYPES.find(type => type.value === properties.stationType)
-        if (station && getStationType(draft).value !== station.value) {
-            draft.stationType = station.value
-            draft.name = station.label
-            draft.index = getNextStationIndex(placedComponents.value, station.value, item.id)
-        }
-        for (const dimension of ['width', 'height']) {
-            if (Number.isFinite(properties[dimension]) && properties[dimension] >= 0.01) draft[dimension] = properties[dimension]
-        }
-        if (Number.isFinite(properties.centerX)) draft.x = properties.centerX
-        if (Number.isFinite(properties.centerY)) draft.y = properties.centerY
-        if (Number.isFinite(properties.rotationAngle) && properties.rotationAngle >= 0 && properties.rotationAngle < 360) {
-            draft.rotationAngle = properties.rotationAngle
-            draft.quarterTurns = 0
-        }
-        if (typeof properties.shadowColor === 'string' && /^#[\da-f]{6}$/i.test(properties.shadowColor)) draft.shadowColor = properties.shadowColor
-    }
-    if (['systemInput', 'buffer', 'assemblyWorkstation', 'disassemblyWorkstation'].includes(item.type)) {
+    } else {
+        if (item.type === 'node') updateStationType(draft, properties.stationType)
         const center = getComponentCenter(draft)
-        if (Number.isFinite(properties.centerX)) center.x = properties.centerX
-        if (Number.isFinite(properties.centerY)) center.y = properties.centerY
         if (typeof properties.shadowColor === 'string' && /^#[\da-f]{6}$/i.test(properties.shadowColor)) draft.shadowColor = properties.shadowColor
         const previousPorts = getLocalComponentPorts(draft)
+        const size = shapeDimensions(draft, properties)
+        if (properties.shape !== undefined) draft.shape = properties.shape
         for (const dimension of ['width', 'height']) {
-            const value = properties[dimension]
+            const value = size[dimension]
             if (Number.isFinite(value) && value >= 0.01) draft[dimension] = value
         }
-        draft.x = center.x - draft.width / 2
-        draft.y = center.y - draft.height / 2
-        if (properties.width !== undefined || properties.height !== undefined) fitComponentPorts(draft, previousPorts)
+        const radius = properties.circleRadius
+        if (item.type === CIRCULAR_OBSTACLE_TYPE && Number.isFinite(2 * radius) && radius >= MIN_CIRCLE_RADIUS) {
+            draft.width = draft.height = 2 * radius
+        }
+        const resized = getComponentCenter(draft)
+        for (const [axis, key] of [['x', 'centerX'], ['y', 'centerY']]) {
+            const next = Number.isFinite(properties[key]) ? properties[key] : center[axis]
+            if (next !== resized[axis]) draft[axis] = Number((draft[axis] + next - resized[axis]).toFixed(10))
+        }
+        if (properties.shape !== undefined && !alignLockedEdges(componentPropertiesDraft.value, draft)) return
+        if (properties.rotationDelta === 1 || properties.rotationDelta === -1) {
+            draft.quarterTurns = (getComponentQuarterTurns(draft) + properties.rotationDelta + 4) % 4
+        }
+        if (properties.shape !== undefined || properties.width !== undefined || properties.height !== undefined) fitComponentPorts(draft, previousPorts)
         if (Number.isFinite(properties.rotationAngle) && properties.rotationAngle >= 0 && properties.rotationAngle < 360) {
             draft.rotationAngle = properties.rotationAngle
             draft.quarterTurns = 0
@@ -336,7 +375,7 @@ const applyComponentProperties = recordCanvasEdit(() => {
     if (!item) return {error: '当前组件已不存在。'}
     if (activeDialog.value?.componentDraft) return {error: '请先完成或关闭当前子窗口。'}
     if (hasBasicPropertyChanges.value) {
-        if (item.type === 'AGVpath') {
+        if (item.type === 'AGVpath' || item.type === 'connectionLine') {
             const proposed = {...componentPropertiesDraft.value}
             const related = Object.values(componentPropertiesRelated.value)
 
@@ -346,15 +385,13 @@ const applyComponentProperties = recordCanvasEdit(() => {
             for (const component of related) Object.assign(placedComponents.value.find(current => current.id === component.id), component)
             Object.assign(item, proposed)
             applyAgvPathChanges(paths)
-        } else if (['node', 'systemInput', 'buffer', 'assemblyWorkstation', 'disassemblyWorkstation'].includes(item.type)) {
+        } else {
             const proposed = {...componentPropertiesDraft.value}
 
             if (hasComponentCollision(placedComponents.value, [proposed])) return {error: '调整后的控件与其他控件重叠，请修改尺寸或方向。'}
-            const paths = getConnectedAgvPathChanges([proposed])
-
-            Object.assign(item, proposed)
-            applyAgvPathChanges(paths)
-        } else handleUpdateComponentProperties({id: item.id, ...componentPropertiesChanges.value})
+            applyComponentGeometry(item, proposed)
+            if (item.type === 'parallelWorkstation') ensureParallelWorkstationEquipment(item)
+        }
     }
     componentPropertiesChanges.value = {}
     componentPropertiesRelated.value = {}
@@ -547,7 +584,7 @@ const handleResizeObstacleEdge = recordCanvasEdit(({id, axis, direction, coordin
         resizeCircleObstacle(target, radius, true)
         return
     }
-    if (target?.type !== RECTANGULAR_OBSTACLE_TYPE || (axis !== 'x' && axis !== 'y') ||
+    if (target?.type !== RECTANGULAR_OBSTACLE_TYPE || target.shape || target.lockedEdges?.length || (axis !== 'x' && axis !== 'y') ||
         (direction !== -1 && direction !== 1) || !Number.isFinite(coordinate)) return
 
     const bounds = getComponentFootprint(target)
@@ -697,8 +734,7 @@ const handleUpdateComponentProperties = recordCanvasEdit((properties) => {
         connectionSegment,
         connectionRadius,
         circleRadius,
-        width,
-        height,
+        shape,
         rotationDelta,
         rotationAngle,
         portOffset,
@@ -710,6 +746,8 @@ const handleUpdateComponentProperties = recordCanvasEdit((properties) => {
     } = properties
     const target = placedComponents.value.find((item) => item.id === id)
     if (!target) return
+
+    if (properties.lockedEdges) target.lockedEdges = properties.lockedEdges
 
     if (target.type === CIRCULAR_OBSTACLE_TYPE) {
         resizeCircleObstacle(target, circleRadius)
@@ -791,22 +829,26 @@ const handleUpdateComponentProperties = recordCanvasEdit((properties) => {
     }
 
     const {x: centerX, y: centerY} = getComponentCenter(target)
+    const {width, height} = shapeDimensions(target, properties)
     const updateWidth = Number.isFinite(width) && width > 0 && width !== target.width
     const updateHeight = Number.isFinite(height) && height > 0 && height !== target.height
     const isResizable = RESIZABLE_COMPONENT_TYPES.has(target.type)
     const rotate = (rotationDelta === 1 || rotationDelta === -1) && isResizable
-    const updateRotationAngle = RESIZABLE_COMPONENT_TYPES.has(target.type) && Number.isFinite(rotationAngle) && rotationAngle >= 0 && rotationAngle < 360 && rotationAngle !== (target.rotationAngle ?? 0)
-    if (updateWidth || updateHeight || rotate || updateRotationAngle) {
+    const updateRotationAngle = isResizable && Number.isFinite(rotationAngle) && rotationAngle >= 0 && rotationAngle < 360 &&
+        (rotationAngle !== (target.rotationAngle ?? 0) || getComponentQuarterTurns(target) !== 0)
+    if (updateWidth || updateHeight || rotate || updateRotationAngle || shape !== undefined) {
         const changes = {}
+        if (shape !== undefined) changes.shape = shape
         if (updateWidth) Object.assign(changes, {width, x: target.type === 'node' ? centerX : centerX - width / 2})
         if (updateHeight) Object.assign(changes, {height, y: target.type === 'node' ? centerY : centerY - height / 2})
         if (rotate) changes.quarterTurns = (getComponentQuarterTurns(target) + rotationDelta + 4) % 4
         if (updateRotationAngle) Object.assign(changes, {rotationAngle, quarterTurns: 0})
         const proposed = {...target, ...changes}
+        if (shape !== undefined && !alignLockedEdges(target, proposed)) return
         if (hasComponentCollision(placedComponents.value, [proposed])) {
             handleAddLog('无法调整尺寸或方向：组件占地会与其他组件重叠。')
         } else {
-            const previousPorts = (updateWidth || updateHeight) && isResizable ? getLocalComponentPorts(target) : null
+            const previousPorts = (updateWidth || updateHeight || shape !== undefined) && isResizable ? getLocalComponentPorts(target) : null
             if (previousPorts) fitComponentPorts(proposed, previousPorts)
             applyComponentGeometry(target, proposed)
         }
@@ -818,14 +860,7 @@ const handleUpdateComponentProperties = recordCanvasEdit((properties) => {
     }
     if (portAvailability) setComponentPortsEnabled(target, portAvailability.key ?? portAvailability.group, portAvailability.enabled)
     if (typeof shadowColor === 'string') target.shadowColor = shadowColor
-    const station = STATION_TYPES.find((type) => type.value === stationType)
-    if (target.type === 'node' && station) {
-        if (getStationType(target).value !== station.value) {
-            target.index = getNextStationIndex(placedComponents.value, station.value, target.id)
-        }
-        target.stationType = station.value
-        target.name = station.label
-    }
+    if (target.type === 'node') updateStationType(target, stationType)
 })
 
 // 多选拖动同时更新控件及关联端点，避免中间状态误缩小圆角。

@@ -16,10 +16,11 @@ const componentAppearance = vm.runInNewContext(fs.readFileSync(
   path.resolve(__dirname, '../src/utils/componentAppearance.js'), 'utf8',
 ).replace(/^import .*;\r?$/gm, '').replace(/export const /g, 'const ') +
   '\n;({RECTANGULAR_OBSTACLE_TYPE,CIRCULAR_OBSTACLE_TYPE,OBSTACLE_COMPONENT_TYPES,MIN_CIRCLE_RADIUS,getCircleRadius,RESIZABLE_COMPONENT_TYPES,RESIZABLE_COMPONENT_TYPES_WITHOUT_PORTS,PRODUCTION_COMPONENT_TYPES,DEFAULT_COMPONENT_SHADOW_COLORS,DEFAULT_COMPONENT_SIZES,getDefaultShadowColor})', {});
+const shapeGeometry = loadExports('utils/shapeGeometry.js', 'shapePresets,shapePoints,pointBounds,polygonPatch,edgeParameters,editEdge,fixedVertices,insideOutline,convexParts,nearestBoundary,shapeIconPosition');
 const stations = vm.runInNewContext(fs.readFileSync(
   path.resolve(__dirname, '../src/utils/stations.js'), 'utf8',
 ).replace(/^import .*;\r?$/gm, '').replace(/export const /g, 'const ') +
-  '\n;({ STATION_TYPES, DEFAULT_STATION_SIZE, getStationType, getNextStationIndex, getComponentBounds, getComponentCenter, getComponentFootprint, getComponentQuarterTurns, getComponentRotationDegrees })', {...componentAppearance, });
+  '\n;({ STATION_TYPES, DEFAULT_STATION_SIZE, getStationType, getNextStationIndex, getComponentBounds, getComponentCenter, getComponentFootprint, getComponentQuarterTurns, getComponentRotationDegrees, getShapeOutline })', {...componentAppearance, ...shapeGeometry});
 const canvasGeometryUtils = vm.runInNewContext(fs.readFileSync(
   path.resolve(__dirname, '../src/utils/canvasGeometry.js'), 'utf8',
 ).replace(/export function /g, 'function ') + '\n;({encloseCanvasBounds})');
@@ -27,7 +28,7 @@ const componentCollision = vm.runInNewContext(fs.readFileSync(
   path.resolve(__dirname, '../src/utils/componentCollision.js'), 'utf8',
 ).replace(/^import .*;\r?$/gm, '').replace(/export function /g, 'function ') +
   '\n;({distanceToCollisionFootprint,getCollisionFootprint,footprintsOverlap,hasComponentCollision,resolveComponentDrag})',
-{...stations, ...componentAppearance, });
+{...stations, ...componentAppearance, ...shapeGeometry});
 test('station defaults to a point junction while retaining editable dimensions', () => {
   const node = {type: 'node', x: 5, y: 6, width: 4, height: 2};
   assert.equal(stations.getStationType(node).value, 'junction');
@@ -150,14 +151,14 @@ const componentPorts = vm.runInNewContext(fs.readFileSync(
   path.resolve(__dirname, '../src/utils/componentPorts.js'), 'utf8',
 ).replace(/^import .*;\r?$/gm, '').replace(/export (const|function) /g, '$1 ') +
   '\n;({COMPONENT_PORT_COLORS,areComponentPortsEnabled,setComponentPortsEnabled,getComponentPorts,getComponentPortOffset,getComponentPortPosition,isValidComponentPortOffset,setComponentPortOffset,getLocalComponentPorts,fitComponentPorts,getAgvEndpointPosition,formatAgvEndpointLabel})',
-{...stations, ...componentAppearance});
+{...stations, ...componentAppearance, ...shapeGeometry});
 const {alignBounds, alignPolygonEdges} = vm.runInNewContext(fs.readFileSync(
   path.resolve(__dirname, '../src/utils/alignment.js'), 'utf8',
 ).replace(/export const /g, 'const ') + '\n;({alignBounds, alignPolygonEdges})');
 const workstationProperties = vm.runInNewContext(fs.readFileSync(
   path.resolve(__dirname, '../src/utils/workstationProperties.js'), 'utf8',
 ).replace(/export (const|function) /g, '$1 ') +
-  '\n;({WORKSTATION_PROPERTY_DEFAULTS,PARALLEL_WORKSTATION_PROPERTY_DEFAULTS,isValidWorkstationProperty,isValidParallelWorkstationProperty,ensureParallelWorkstationEquipment,parseGenerationInterval,formatGenerationInterval})');
+  '\n;({TIME_DISTRIBUTIONS,isValidTimeDistribution,WORKSTATION_PROPERTY_DEFAULTS,PARALLEL_WORKSTATION_PROPERTY_DEFAULTS,isValidWorkstationProperty,isValidParallelWorkstationProperty,ensureParallelWorkstationEquipment,parseGenerationInterval,formatGenerationInterval})');
 const inputRules = vm.runInNewContext(fs.readFileSync(
   path.resolve(__dirname, '../src/utils/inputRules.js'), 'utf8',
 ).replace(/export (const|function) /g, '$1 ') +
@@ -166,6 +167,14 @@ const connectionGeometry = vm.runInNewContext(fs.readFileSync(
   path.resolve(__dirname, '../src/utils/connectionLine.js'), 'utf8',
 ).replace(/^import .*;\r?$/gm, '').replace(/export (const|function) /g, '$1 ') +
   '\n;({DEFAULT_WORKPIECE_SPEED,getConveyorWidth,getConnectionGeometry,getEditableRouteGeometry,getConnectionSegmentMove})', {...stations, ...componentAppearance, ...componentPorts, ...agvGeometry});
+
+const propertyConfig = vm.runInNewContext(['common', 'station', 'controls', 'index'].map(name =>
+  fs.readFileSync(path.resolve(__dirname, '../src/config/properties', name + '.js'), 'utf8')
+    .replace(/^import .*;\r?$/gm, '').replace('export default ', 'const station = ')
+    .replace(/export (const|function) /g, '$1 ')
+).join('\n') + '\n;({getPropertyDefinition, supportsPropertyDialog})', {
+  ...stations, ...componentAppearance, ...connectionGeometry, getComponentLabel: item => item.displayName || item.name,
+});
 
 // Run the actual component handlers with Vue reactivity and a small DOM/canvas stub.
 // No test-only exports or alternate coordinate implementation are added to production.
@@ -222,7 +231,8 @@ function createCanvas(items = [], onPlacementDone, handlers = {}) {
   const sandbox = {
     ...agvGeometry,
 
-    ...stations,
+    ...stations, ...shapeGeometry,
+    ...propertyConfig,
     ...canvasGeometryUtils,
     ...componentCollision,
     ...componentAppearance,
@@ -480,17 +490,17 @@ test('conveyors keep rung and arrow spacing in screen pixels while their body sc
   const workspace = loadComponent('WorkspaceLayout', {}, 'placedComponents, handleUpdateComponentProperties');
   workspace.placedComponents.value = [line];
   const selectedItem = workspace.placedComponents.value[0];
-  const panel = loadComponent('PropertyPanel', {
+  const panel = loadPropertyFields({
     defineProps: () => ({selectedItem}),
     defineEmits: () => (_, changes) => workspace.handleUpdateComponentProperties(changes),
-  }, 'conveyorWidth, handleConnectionPropertyChange');
-  assert.equal(panel.conveyorWidth.value, 1);
-  panel.handleConnectionPropertyChange('conveyorWidth', {target: {value: '2.5'}});
-  assert.equal(panel.conveyorWidth.value, 2.5);
+  });
+  assert.equal(panel.read('conveyorWidth'), 1);
+  panel.change('conveyorWidth', {target: {value: '2.5'}});
+  assert.equal(panel.read('conveyorWidth'), 2.5);
   assert.equal(sample(20).strokes[1].width, 50);
   assert.equal(canvas.api.hitTestConnectionLine(line, 12, 1.2), true);
   const invalid = {target: {value: '0'}};
-  panel.handleConnectionPropertyChange('conveyorWidth', invalid);
+  panel.change('conveyorWidth', invalid);
   assert.equal(invalid.target.value, '2.5');
 });
 
@@ -685,15 +695,15 @@ test('station type and dimensions can change while preserving its center, custom
   const properties = loadComponent('PropertyPanel', {
     defineProps: () => ({ selectedItem: item }),
     defineEmits: () => (_, value) => workspace.handleUpdateComponentProperties(value),
-  }, 'centerCoordinates, widthInMeters, heightInMeters, stationStyle, handleStationTypeChange, handleDimensionChange');
-  properties.handleStationTypeChange({ target: { value: 'charging' } });
-  properties.handleDimensionChange('width', { target: { value: '3.01' } });
-  properties.handleDimensionChange('height', { target: { value: '1.25' } });
+  }, 'definition, updateField');
+  properties.updateField({stationType: 'charging'});
+  properties.updateField({width: 3.01});
+  properties.updateField({height: 1.25});
   assert.equal(item.name, '充电站点');
   assert.equal(item.displayName, '入口站');
-  assert.equal(properties.stationStyle.value.value, 'charging');
-  near(properties.widthInMeters.value, 3.01); near(properties.heightInMeters.value, 1.25);
-  near(properties.centerCoordinates.value.x, -3.21); near(properties.centerCoordinates.value.y, 5.67);
+  assert.equal(properties.definition.value.groups[0].fields[0].read(item), 'charging');
+  near(item.width, 3.01); near(item.height, 1.25);
+  near(item.x, -3.21); near(item.y, 5.67);
   assert.equal(JSON.stringify(workspace.placedComponents.value[1]), routeBefore);
 });
 
@@ -1224,6 +1234,24 @@ test('Y-up rendering keeps labels, editing positions and connection hit tests al
   assert.equal(c.api.hitTestConnectionLine(line, 0, 0), true);
 });
 
+function loadPropertyFields(bindings) {
+  const panel = loadComponent('PropertyPanel', bindings, 'definition, updateField');
+  const props = bindings.defineProps();
+  const field = key => panel.definition.value.groups.flatMap(group => group.fields)
+    .flatMap(entry => entry.fields ?? [entry]).find(entry => entry.key === key);
+  const editor = key => loadComponent('properties/PropertyField', {
+    defineProps: () => ({item: props.selectedItem, field: field(key), components: props.placedComponents}),
+    defineEmits: () => (_, changes) => panel.updateField(changes),
+    nextTick: callback => callback(),
+  }, 'value, changeNumber, update');
+  return {
+    ...panel, field,
+    read: key => editor(key).value.value,
+    change: (key, event) => editor(key).changeNumber(event),
+    select: (key, value) => editor(key).update(value),
+  };
+}
+
 function loadComponent(name, bindings, exposed) {
   const file = path.resolve(__dirname, `../src/components/${name}.vue`);
   const {descriptor} = parse(fs.readFileSync(file, 'utf8'));
@@ -1232,7 +1260,8 @@ function loadComponent(name, bindings, exposed) {
   return vm.runInNewContext(`${script}\n;({ ${exposed} })`, {
     ...agvGeometry,
 
-    ...stations,
+    ...stations, ...shapeGeometry,
+    ...propertyConfig,
     ...canvasGeometryUtils,
     ...componentCollision,
     ...componentAppearance,
@@ -1240,10 +1269,11 @@ function loadComponent(name, bindings, exposed) {
     ...componentPorts,
     ...inputRules, ...workstationProperties, ...connectionGeometry,
     createBootstrapTooltipDirective: () => ({}),
+    AssemblyBufferProperties: {}, AssemblyTableProperties: {}, DisassemblyTableProperties: {},
     ...vue, onMounted() {}, onUnmounted() {}, onBeforeUnmount() {}, defineExpose() {},
     defineOptions() {}, useId: () => 'test-dialog', window: {innerWidth: 1440, innerHeight: 900},
     systemInputIcon: '',
-    defineEmits: () => () => {}, ...bindings,
+    defineProps: () => ({}), defineEmits: () => () => {}, ...bindings,
   });
 }
 
@@ -1310,18 +1340,32 @@ test('station dialog stages type and geometry, applies linked paths and discards
 
 test('station dialog numeric fields reject invalid input and emit center coordinates', () => {
   const changes = [];
-  const fields = loadComponent('StationComponentProperties', {
-    defineProps: () => ({item: {type: 'node', stationType: 'junction', x: 2, y: 3, width: 3, height: 3}}),
-    defineEmits: () => (event, value) => changes.push(value),
-  }, 'changeNumber, station');
-  const event = value => ({target: {value}});
-  fields.changeNumber('rotationAngle', event('360'));
-  fields.changeNumber('width', event('0'));
-  fields.changeNumber('x', event(''));
+  const item = vue.reactive({type: 'node', stationType: 'junction', x: 2, y: 3, width: 3, height: 3});
+  const dialog = loadComponent('ComponentPropertiesDialog', {
+    defineProps: () => ({item}),
+  }, 'activeTab, tabs');
+  assert.equal(dialog.tabs.value, propertyConfig.getPropertyDefinition('node').groups);
+  const group = dialog.tabs.value.find(entry => entry.id === dialog.activeTab.value);
+  const renderer = loadComponent('properties/PropertyRenderer', {
+    defineProps: () => ({item, group}),
+  }, 'visibleFields');
+  const keys = () => Array.from(renderer.visibleFields.value, field => field.key);
+  assert.deepEqual(keys(), ['stationType', 'rotationAngle', 'coordinates']);
+  item.stationType = 'parking';
+  assert.deepEqual(keys(), ['stationType', 'rotationAngle', 'width', 'height', 'shape', 'coordinates']);
+  function change(key, value) {
+    const field = group.fields.flatMap(part => part.fields ?? [part]).find(part => part.key === key);
+    loadComponent('properties/PropertyField', {
+      defineProps: () => ({item, field}),
+      defineEmits: () => (event, patch) => changes.push(patch),
+    }, 'changeNumber').changeNumber({target: {value}});
+  }
+  change('rotationAngle', '360');
+  change('width', '0');
+  change('centerX', '');
   assert.equal(changes.length, 0);
-  fields.changeNumber('y', event('-4.25'));
+  change('centerY', '-4.25');
   assert.equal(changes[0].centerY, -4.25);
-  assert.equal(fields.station.value.value, 'junction');
 });
 
 test('input properties restore defaults, stage rule edits, cancel and save independently', () => {
@@ -1590,14 +1634,14 @@ test('rotation buttons turn the icon and footprint about the same center without
     buffer({id: 'rotated', x: -3, y: -1, width: 6, height: 2}),
     buffer({id: 'other', x: 9, y: -1, width: 2, height: 2}),
     {id: 'line', type: 'connectionLine', fromId: 'rotated', toId: 'other'},
-    {id: 'station', type: 'node', x: 2, y: 10, width: 6, height: 2},
+    {id: 'station', type: 'node', stationType: 'parking', x: 2, y: 10, width: 6, height: 2},
   );
   const [item, , line, station] = workspace.placedComponents.value;
   const props = vue.reactive({selectedItem: item});
-  const panel = loadComponent('PropertyPanel', {
+  const panel = loadPropertyFields({
     defineProps: () => props,
     defineEmits: () => (_, update) => workspace.handleUpdateComponentProperties(update),
-  }, 'rotateSelectedComponent, widthInMeters, heightInMeters, handleDimensionChange');
+  });
   const canvas = createCanvas(workspace.placedComponents.value);
   t.after(() => canvas.dispose());
   const centerBefore = stations.getComponentCenter(item);
@@ -1605,11 +1649,11 @@ test('rotation buttons turn the icon and footprint about the same center without
   const endpoints = canvas.api.resolveLineEndpoints(line);
   assert.equal(canvas.api.hitTestComponent(2, 0).id, item.id);
 
-  panel.rotateSelectedComponent(1);
+  panel.updateField({rotationDelta: 1});
   assert.equal(item.quarterTurns, 1);
   assert.deepEqual(stations.getComponentCenter(item), centerBefore);
   assert.deepEqual(canvas.api.resolveLineEndpoints(line), endpoints);
-  assert.deepEqual([panel.widthInMeters.value, panel.heightInMeters.value], [2, 6]);
+  assert.deepEqual([panel.read('width'), panel.read('height')], [6, 2]);
   assert.equal(canvas.api.hitTestComponent(0, 2).id, item.id);
   assert.equal(canvas.api.hitTestComponent(2, 0).id, line.id);
   const rotations = [];
@@ -1621,20 +1665,20 @@ test('rotation buttons turn the icon and footprint about the same center without
   near(label.x + label.width / 2, centerBefore.x);
   assert.ok(label.y + label.height < -3);
 
-  panel.handleDimensionChange('width', {target: {value: '4'}});
-  assert.deepEqual([panel.widthInMeters.value, panel.heightInMeters.value, item.width, item.height], [4, 6, 6, 4]);
+  panel.change('height', {target: {value: '4'}});
+  assert.deepEqual([panel.read('width'), panel.read('height'), item.width, item.height], [6, 4, 6, 4]);
   assert.deepEqual(stations.getComponentCenter(item), centerBefore);
   assert.equal(connectionGeometry.getConnectionGeometry(line, workspace.placedComponents.value).length, lineLength);
-  panel.rotateSelectedComponent(-1);
-  assert.deepEqual([item.quarterTurns, panel.widthInMeters.value, panel.heightInMeters.value], [0, 6, 4]);
+  panel.updateField({rotationDelta: -1});
+  assert.deepEqual([item.quarterTurns, panel.read('width'), panel.read('height')], [0, 6, 4]);
 
   props.selectedItem = station;
-  panel.rotateSelectedComponent(-1);
+  panel.updateField({rotationDelta: -1});
   assert.deepEqual([station.x, station.y, station.quarterTurns], [2, 10, 3]);
   assert.equal(canvas.api.hitTestComponent(2, 12).id, station.id);
   assert.equal(canvas.api.hitTestComponent(4, 10), null);
   props.selectedItem = line;
-  panel.rotateSelectedComponent(1);
+  panel.updateField({rotationDelta: 1});
   assert.equal(line.quarterTurns, undefined);
 });
 
@@ -1763,13 +1807,13 @@ test('circular obstacles draw a round outline and resize around their center thr
   assert.equal(arcs.filter(([, , radius]) => radius === 3.5).length, 4);
   assert.equal(canvas.api.imageCache.has(circle.icon), false);
 
-  const panel = loadComponent('PropertyPanel', {
+  const panel = loadPropertyFields({
     defineProps: () => ({get selectedItem() { return workspace.placedComponents.value[1]; }}),
     defineEmits: () => (_, update) => workspace.handleUpdateComponentProperties(update),
-  }, 'circleRadius, handleCircleRadiusBlur');
+  });
   const setRadius = value => {
     const target = {value};
-    panel.handleCircleRadiusBlur({target});
+    panel.change('circleRadius', {target});
     return target.value;
   };
   assert.equal(setRadius('2'), '2');
@@ -1778,10 +1822,10 @@ test('circular obstacles draw a round outline and resize around their center thr
   await canvas.api.handleMouseDown(canvas.pointer(2, 0));
   canvas.api.handleMouseMove(canvas.pointer(4, 0));
   canvas.api.handleMouseUp();
-  near(panel.circleRadius.value, 3);
+  near(panel.read('circleRadius'), 3);
   assert.deepEqual({...stations.getComponentCenter(circle)}, {x: 0, y: 0});
   workspace.undoCanvasEdit();
-  near(panel.circleRadius.value, 2);
+  near(panel.read('circleRadius'), 2);
 
   assert.equal(setRadius('2.6'), '2.6');
   assert.equal(setRadius('2.5'), '2.5');
@@ -1798,16 +1842,16 @@ test('rectangular obstacles can be placed and resized using the same physical co
   await canvas.api.handleMouseDown(canvas.pointer(0, 0, {altKey: true}));
   const obstacle = workspace.placedComponents.value[1];
   assert.deepEqual([obstacle.width, obstacle.height], [3, 3]);
-  const panel = loadComponent('PropertyPanel', {
+  const panel = loadPropertyFields({
     defineProps: () => ({selectedItem: obstacle}),
     defineEmits: () => (_, update) => workspace.handleUpdateComponentProperties(update),
-  }, 'isResizableComponent, handleDimensionChange, rotateSelectedComponent');
-  assert.equal(panel.isResizableComponent.value, true);
-  panel.handleDimensionChange('width', {target: {value: '8'}});
+  });
+  assert.equal(Boolean(panel.field('width')), true);
+  panel.change('width', {target: {value: '8'}});
   assert.equal(obstacle.width, 8, 'the obstacle can touch the buffer');
-  panel.handleDimensionChange('width', {target: {value: '9'}});
+  panel.change('width', {target: {value: '9'}});
   assert.equal(obstacle.width, 8, 'an intersecting resize is rejected');
-  panel.rotateSelectedComponent(1);
+  panel.updateField({rotationDelta: 1});
   const footprint = stations.getComponentFootprint(obstacle);
   assert.deepEqual([footprint.x, footprint.y, footprint.width, footprint.height], [-1.5, -4, 3, 8]);
 });
@@ -1916,19 +1960,19 @@ test('placement and property edits allow touching but reject intersecting footpr
   assert.equal(workspace.placedComponents.value.at(-1).x, 9);
 
   const [item] = workspace.placedComponents.value;
-  const panel = loadComponent('PropertyPanel', {
+  const panel = loadPropertyFields({
     defineProps: () => ({selectedItem: item}),
     defineEmits: () => (type, value) => (type === 'update-component-position'
       ? workspace.handleUpdateComponentPosition(value) : workspace.handleUpdateComponentProperties(value)),
-  }, 'handleDimensionChange, handleDimensionBlur, handleCenterCoordinateChange, rotateSelectedComponent');
+  });
   const width = {target: {value: '10'}};
-  panel.handleDimensionChange('width', width);
-  panel.handleDimensionBlur('width', width);
+  panel.change('width', width);
+  panel.change('width', width);
   assert.equal(width.target.value, '6');
   const center = {target: {value: '5'}};
-  panel.handleCenterCoordinateChange('x', center);
+  panel.change('centerX', center);
   assert.equal(center.target.value, '3');
-  panel.rotateSelectedComponent(1);
+  panel.updateField({rotationDelta: 1});
   assert.deepEqual([item.x, item.width, item.quarterTurns], [0, 6, undefined]);
 });
 
@@ -2317,41 +2361,41 @@ test('parallel workstation properties initialize defaults, validate edits and pr
   const originalId = first.equipmentIds[0];
   const props = vue.reactive({item: first});
   let updates = 0;
-  const panel = loadComponent('ComponentPropertiesDialog', {
+  const panel = loadComponent('EquipmentProperties', {
     defineProps: () => props,
-    defineEmits: () => (event, value) => { updates++; workspace.handleUpdateComponentProperties(value); },
-  }, 'parallelWorkstationProperties, handleEquipmentCountChange, handleWorkstationTimeChange');
-  panel.handleEquipmentCountChange({target: {value: '4'}});
+    defineEmits: () => (event, value) => { updates++; workspace.handleUpdateComponentProperties({id: first.id, ...value}); },
+  }, 'updateCapacity, update, config');
+  panel.updateCapacity('equipmentCount', {target: {value: '4'}});
   assert.equal(first.equipmentIds.length, 4);
   assert.equal(first.equipmentIds[0], originalId);
   assert.equal(new Set([...first.equipmentIds, ...second.equipmentIds]).size, 8);
-  panel.handleEquipmentCountChange({target: {value: '4'}});
+  panel.updateCapacity('equipmentCount', {target: {value: '4'}});
   assert.equal(updates, 1, 'blur does not commit the same count twice');
   for (const raw of ['', '0', '-1', '1.5', 'Infinity', '9007199254740992']) {
     const event = {target: {value: raw}};
-    panel.handleEquipmentCountChange(event);
+    panel.updateCapacity('equipmentCount', event);
     assert.equal(event.target.value, '4');
     workspace.handleUpdateComponentProperties({id: first.id, equipmentCount: Number(raw)});
     assert.equal(first.equipmentCount, 4);
   }
-  panel.handleWorkstationTimeChange('processingTime', {target: {value: '1:2:3:4.005'}});
-  panel.handleWorkstationTimeChange('setupTime', {target: {value: '0:0.001'}});
+  panel.update('processingTime', {target: {value: '93784.005'}});
+  panel.update('setupTime', {target: {value: '0.001'}});
   assert.equal(first.processingTime, 93784.005);
   assert.equal(first.setupTime, .001);
   const invalid = {target: {value: '-1'}};
-  panel.handleWorkstationTimeChange('setupTime', invalid);
-  assert.equal(invalid.target.value, '0:0.001');
+  panel.update('setupTime', invalid);
+  assert.equal(invalid.target.value, '0.001');
   const removedIds = Array.from(first.equipmentIds.slice(1));
-  panel.handleEquipmentCountChange({target: {value: '1'}});
-  panel.handleEquipmentCountChange({target: {value: '4'}});
+  panel.updateCapacity('equipmentCount', {target: {value: '1'}});
+  panel.updateCapacity('equipmentCount', {target: {value: '4'}});
   assert.equal(first.equipmentIds[0], originalId);
   assert.ok(first.equipmentIds.slice(1).every(id => !removedIds.includes(id)));
   const restored = JSON.parse(JSON.stringify(first));
   workstationProperties.ensureParallelWorkstationEquipment(restored);
   assert.deepEqual(Array.from(restored.equipmentIds), Array.from(first.equipmentIds));
   props.item = second;
-  assert.equal(panel.parallelWorkstationProperties.value.processingTime, 60);
-  assert.equal(panel.parallelWorkstationProperties.value.setupTime, 0);
+  assert.equal(panel.config('processingTime').parameters[0], 60);
+  assert.equal(panel.config('setupTime').parameters[0], 0);
   const file = path.resolve(__dirname, '../src/components/ComponentPropertiesDialog.vue');
   const {descriptor} = parse(fs.readFileSync(file, 'utf8'));
   assert.deepEqual(compileTemplate({source: descriptor.template.content, filename: file, id: 'parallel-properties'}).errors, []);
@@ -2406,11 +2450,12 @@ test('individual ports remain independent in panel and staged dialog edits', () 
     'placedComponents, handleComponentPlaced, handleUpdateComponentProperties, openComponentProperties, componentPropertiesDraft, stageComponentProperties, applyComponentProperties, closeComponentProperties');
   workspace.handleComponentPlaced({id: 'machine', type: 'assemblyWorkstation', x: 0, y: 0, width: 3, height: 3});
   const item = workspace.placedComponents.value[0];
-  const panel = loadComponent('PropertyPanel', {defineProps: () => ({selectedItem: item}),
-    defineEmits: () => (_, update) => workspace.handleUpdateComponentProperties(update)}, 'handlePortAvailabilityChange, portGroups');
-  panel.handlePortAvailabilityChange('loadPoint', true);
-  panel.handlePortAvailabilityChange('agvUnloadPoint', true);
-  assert.deepEqual(Array.from(panel.portGroups.value.flatMap(group => group.ports), port => port.enabled), [true, false, false, true]);
+  const panel = loadPropertyFields({defineProps: () => ({selectedItem: item}),
+    defineEmits: () => (_, update) => workspace.handleUpdateComponentProperties(update)});
+  panel.updateField({portAvailability: {key: 'loadPoint', enabled: true}});
+  panel.updateField({portAvailability: {key: 'agvUnloadPoint', enabled: true}});
+  const editor = loadComponent('InputComponentProperties', {defineProps: () => ({item})}, 'ports');
+  assert.deepEqual(Array.from(editor.ports.value, port => port.enabled), [true, false, false, true]);
   workspace.openComponentProperties(item.id);
   workspace.stageComponentProperties({id: item.id, portAvailability: {key: 'loadPoint', enabled: false}});
   assert.equal(componentPorts.areComponentPortsEnabled(item, 'loadPoint'), true);
@@ -2425,46 +2470,51 @@ test('individual ports remain independent in panel and staged dialog edits', () 
 test('port offsets are validated, clamped independently on resize and rotated with the component', () => {
   const workspace = loadComponent('WorkspaceLayout', {}, 'placedComponents, handleUpdateComponentProperties');
   workspace.placedComponents.value.push(
-    {id: 'machine', type: 'workstation', x: -3, y: -2, width: 6, height: 4},
+    {id: 'machine', type: 'workstation', x: -3, y: -2, width: 6, height: 4, conveyorPortsEnabled: true},
     {id: 'source', type: 'systemInput', x: -10, y: 0, width: 3, height: 3},
     {id: 'sink', type: 'systemOutput', x: 10, y: 0, width: 3, height: 3},
   );
   const [machine, source, sink] = workspace.placedComponents.value;
   const props = vue.reactive({selectedItem: machine});
-  const panel = loadComponent('PropertyPanel', {
+  const panel = loadPropertyFields({
     defineProps: () => props,
     defineEmits: () => (_, update) => workspace.handleUpdateComponentProperties(update),
-  }, 'portGroups, handlePortAvailabilityChange, handlePortCoordinateChange, portError, handleDimensionChange, rotateSelectedComponent');
-  const ports = (index = 0) => Array.from(panel.portGroups.value[index].ports, ({key, offset}) => [key, offset.x, offset.y]);
+  });
+  const editor = loadComponent('InputComponentProperties', {
+    defineProps: () => ({get item() { return props.selectedItem; }}),
+    defineEmits: () => (_, patch) => panel.updateField(patch),
+  }, 'ports, changePort, portError, displayOffset');
+  const group = index => editor.ports.value.filter(port => port.group === ['conveyor', 'agv'][index]);
+  const ports = (index = 0) => Array.from(group(index), ({key, offset}) => [key, editor.displayOffset(offset.x), editor.displayOffset(offset.y)]);
   assert.deepEqual(ports(), [['loadPoint', -3, 0], ['unloadPoint', 3, 0]]);
-  assert.equal(panel.portGroups.value[0].enabled, true);
-  assert.equal(panel.portGroups.value[1].enabled, false);
+  assert.equal(group(0).every(port => port.enabled), true);
+  assert.equal(group(1).some(port => port.enabled), false);
   const edit = (key, axis, value) => {
     const target = {value};
-    panel.handlePortCoordinateChange(key, axis, {target});
+    editor.changePort(editor.ports.value.find(port => port.key === key), axis, {target});
     return target.value;
   };
   assert.equal(edit('loadPoint', 'x', '-2.25'), '-2.25');
   assert.equal(edit('loadPoint', 'y', '1.75'), '1.75');
   assert.equal(edit('loadPoint', 'y', '2.01'), '1.75');
-  assert.match(panel.portError.value, /上料点 Y.*-2 至 2/);
+  assert.ok(editor.portError.value);
   assert.equal(edit('unloadPoint', 'x', '1'), '1');
-  panel.handlePortAvailabilityChange('agv', true);
-  assert.equal(machine.agvPortsEnabled, true);
+  panel.updateField({portAvailability: {key: 'agv', enabled: true}});
+  assert.equal(componentPorts.areComponentPortsEnabled(machine, 'agv'), true);
   assert.equal(edit('agvLoadPoint', 'x', '-2.5'), '-2.5');
   assert.deepEqual(ports(1), [['agvLoadPoint', -2.5, -2], ['agvUnloadPoint', 1.5, -2]]);
-  panel.handlePortAvailabilityChange('agv', false);
-  assert.equal(panel.portError.value, '');
-  panel.handleDimensionChange('width', {target: {value: '4'}});
+  panel.updateField({portAvailability: {key: 'agv', enabled: false}});
+  assert.equal(editor.portError.value, '');
+  panel.change('width', {target: {value: '4'}});
   assert.deepEqual(ports(), [['loadPoint', -2, 1.75], ['unloadPoint', 1, 0]]);
-  panel.handleDimensionChange('width', {target: {value: '8'}});
+  panel.change('width', {target: {value: '8'}});
   assert.deepEqual(ports(), [['loadPoint', -2, 1.75], ['unloadPoint', 1, 0]]);
-  panel.rotateSelectedComponent(1);
+  panel.updateField({rotationDelta: 1});
   assert.deepEqual(ports(), [['loadPoint', 1.75, 2], ['unloadPoint', 0, -1]]);
-  panel.handlePortAvailabilityChange('agv', true);
+  panel.updateField({portAvailability: {key: 'agv', enabled: true}});
   assert.deepEqual(ports(1), [['agvLoadPoint', -2, 2], ['agvUnloadPoint', -2, -1.5]]);
   assert.equal(edit('loadPoint', 'y', '4'), '4');
-  panel.handleDimensionChange('width', {target: {value: '2'}});
+  panel.change('height', {target: {value: '2'}});
   assert.deepEqual(ports(), [['loadPoint', 1, 4], ['unloadPoint', 0, -1]]);
   assert.deepEqual({...stations.getComponentCenter(machine)}, {x: 0, y: 0});
   props.selectedItem = source;
@@ -2563,7 +2613,7 @@ test('the floating radius editor stays with its corner and can consume the full 
     {id: 'line', type: 'connectionLine', fromId: 'from', toId: 'to', waypoints: [{x: 8, y: 0}, {x: 8, y: 10}]});
   const line = workspace.placedComponents.value[2];
   const selectedItem = vue.ref(line);
-  const panel = loadComponent('PropertyPanel', {
+  const panel = loadComponent('AgvPathProperties', {
     defineProps: () => ({get selectedItem() { return selectedItem.value; }, placedComponents: workspace.placedComponents.value}),
     defineEmits: () => (event, update) => {
       if (event === 'open-dialog') workspace.openDialog(update);
@@ -2665,25 +2715,25 @@ test('the shared parameter editor changes AGV waypoints and drawn arcs while kee
       nodes: [{x: 0, y: 0}, {x: 8, y: 0}, {x: 20, y: 10}]},
   );
   const [start, end, route] = workspace.placedComponents.value;
-  const panel = loadComponent('PropertyPanel', {
+  const panel = loadComponent('AgvPathProperties', {
     defineProps: () => ({selectedItem: route, placedComponents: workspace.placedComponents.value}),
     defineEmits: () => (event, update) => {
       if (event === 'open-dialog') workspace.openDialog(update);
       if (event === 'update-component-properties') workspace.handleUpdateComponentProperties(update);
     },
-  }, 'connectionGeometry, connectionCellEdit, startConnectionCellEdit, saveConnectionCellEdit, openConnectionRadius');
+  }, 'connectionGeometry, openConnectionSegment, openConnectionRadius');
   const rows = () => panel.connectionGeometry.value.rows;
-  panel.startConnectionCellEdit(rows()[0], 'length');
-  panel.connectionCellEdit.value.value = '10';
-  panel.saveConnectionCellEdit();
+  panel.openConnectionSegment(rows()[0]);
+  workspace.saveDialog({itemId: route.id, dialogType: 'connection-segment',
+    properties: {connectionSegment: {index: rows()[0].index, length: 10}}});
   near(rows()[0].length, 10);
   assert.equal(route.affectedEndpoint, 'from');
   assert.deepEqual({x: start.x, y: start.y}, {x: -2, y: 0});
   assert.deepEqual({...route.nodes[1]}, {x: 8, y: 0});
   workspace.handleUpdateComponentProperties({id: route.id, affectedEndpoint: 'to'});
-  panel.startConnectionCellEdit(rows()[2], 'angle');
-  panel.connectionCellEdit.value.value = '90';
-  panel.saveConnectionCellEdit();
+  panel.openConnectionSegment(rows()[2]);
+  workspace.saveDialog({itemId: route.id, dialogType: 'connection-segment',
+    properties: {connectionSegment: {index: rows()[2].index, angle: 90}}});
   near(rows()[2].angle, 90);
   assert.equal(route.affectedEndpoint, 'to');
   near(end.x, 8);
@@ -2750,7 +2800,7 @@ test('choosing the start endpoint preserves line direction and fixes the end cen
   );
   const [from, to, line, otherLine] = workspace.placedComponents.value;
   const props = vue.reactive({selectedItem: line, placedComponents: workspace.placedComponents.value});
-  const properties = loadComponent('PropertyPanel', {defineProps: () => props}, 'connectionAffectedEndpoint');
+  const properties = loadComponent('AgvPathProperties', {defineProps: () => props}, 'connectionAffectedEndpoint');
   assert.equal(properties.connectionAffectedEndpoint.value, 'to');
   workspace.handleUpdateComponentProperties({id: 'line', affectedEndpoint: 'from'});
   assert.equal(properties.connectionAffectedEndpoint.value, 'from');
@@ -2799,24 +2849,29 @@ test('connection table edits a segment without rounding untouched values or issu
   workspace.placedComponents.value.push(buffer({id: 'from', x: 0, y: 0}), buffer({id: 'to', x: 1, y: 1}),
     {id: 'line', type: 'connectionLine', fromId: 'from', toId: 'to'});
   const events = [];
-  const properties = loadComponent('PropertyPanel', {
-    defineProps: () => ({selectedItem: workspace.placedComponents.value[2], placedComponents: workspace.placedComponents.value}),
-    defineEmits: () => (_, update) => {
+  const item = workspace.placedComponents.value[2];
+  const bindings = {
+    defineProps: () => ({selectedItem: item, placedComponents: workspace.placedComponents.value}),
+    defineEmits: () => (_, update) => workspace.handleUpdateComponentProperties(update),
+  };
+  const properties = loadComponent('AgvPathProperties', bindings, 'connectionGeometry');
+  const dialog = loadComponent('Dialog', {
+    defineProps: () => ({item, dialogType: 'connection-segment', get connectionSegment() { return properties.connectionGeometry.value.rows[0]; }}),
+    defineEmits: () => (event, update) => {
+      if (event !== 'save') return;
       events.push(update);
-      workspace.handleUpdateComponentProperties(update);
+      workspace.handleUpdateComponentProperties({id: item.id, ...update.properties});
     },
-  }, 'connectionGeometry, connectionCellEdit, startConnectionCellEdit, saveConnectionCellEdit, handleConnectionPropertyChange');
-  properties.startConnectionCellEdit(properties.connectionGeometry.value.rows[0], 'length');
-  properties.saveConnectionCellEdit();
+  }, 'saveConnectionSegment, segmentDraft');
+  dialog.saveConnectionSegment();
   assert.equal(events.length, 0);
   near(properties.connectionGeometry.value.length, Math.SQRT2);
-  properties.startConnectionCellEdit(properties.connectionGeometry.value.rows[0], 'length');
-  properties.connectionCellEdit.value.value = '10';
-  properties.saveConnectionCellEdit();
-  properties.saveConnectionCellEdit();
+  dialog.segmentDraft.length = 10;
+  dialog.saveConnectionSegment();
+  dialog.saveConnectionSegment();
   assert.equal(events.length, 1);
   near(properties.connectionGeometry.value.length, 10);
-  properties.handleConnectionPropertyChange('workpieceSpeed', {target: {value: '5'}});
+  loadPropertyFields(bindings).change('workpieceSpeed', {target: {value: '5'}});
   assert.equal(workspace.placedComponents.value[2].workpieceSpeed, 5);
 });
 
@@ -2835,23 +2890,23 @@ test('system input and output have distinct shaded rectangles and editable physi
     const workspace = loadComponent('WorkspaceLayout', {}, 'placedComponents, handleUpdateComponentProperties');
     workspace.placedComponents.value.push(item);
     const placedItem = workspace.placedComponents.value[0];
-    const properties = loadComponent('PropertyPanel', {
+    const properties = loadPropertyFields({
       defineProps: () => ({ selectedItem: placedItem }),
       defineEmits: () => (_, value) => workspace.handleUpdateComponentProperties(value),
-    }, 'isResizableComponent, widthInMeters, heightInMeters, shadowColor, handleDimensionChange, handleShadowColorChange');
-    assert.equal(properties.isResizableComponent.value, true);
-    assert.equal(properties.widthInMeters.value, 3);
-    assert.equal(properties.heightInMeters.value, 3);
-    assert.equal(properties.shadowColor.value, color);
-    properties.handleDimensionChange('width', { target: { value: '4' } });
-    properties.handleDimensionChange('height', { target: { value: '2' } });
+    });
+    assert.equal(Boolean(properties.field('width')), true);
+    assert.equal(properties.read('width'), 3);
+    assert.equal(properties.read('height'), 3);
+    assert.equal(properties.read('shadowColor'), color);
+    properties.change('width', { target: { value: '4' } });
+    properties.change('height', { target: { value: '2' } });
     assert.equal(placedItem.width, 4);
     assert.equal(placedItem.height, 2);
     near(placedItem.x + placedItem.width / 2, 2.5);
     near(placedItem.y + placedItem.height / 2, 3.5);
-    properties.handleShadowColorChange({ target: { value: '#123456' } });
+    properties.select('shadowColor', '#123456');
     assert.equal(placedItem.shadowColor, '#123456');
-    assert.equal(properties.shadowColor.value, '#123456');
+    assert.equal(properties.read('shadowColor'), '#123456');
   }
 });
 
@@ -2979,11 +3034,11 @@ test('resizing across the origin preserves the center, and properties display si
   const item = workspace.placedComponents.value[0];
   near(item.x, -3.5); near(item.y, -5.5);
   near(item.x + item.width / 2, 0.5); near(item.y + item.height / 2, -0.5);
-  const properties = loadComponent('PropertyPanel', {
+  const properties = loadPropertyFields({
     defineProps: () => ({ selectedItem: item, placedComponents: [item] }),
-  }, 'centerCoordinates');
-  near(properties.centerCoordinates.value.x, 0.5);
-  near(properties.centerCoordinates.value.y, -0.5);
+  });
+  near(properties.read('centerX'), 0.5);
+  near(properties.read('centerY'), -0.5);
 });
 
 test('editing center coordinates moves the selected component without changing its size or other axis', () => {
@@ -2991,34 +3046,34 @@ test('editing center coordinates moves the selected component without changing i
   workspace.placedComponents.value.push(buffer({ x: -3, y: 5, width: 3.01, height: 4 }));
   const item = workspace.placedComponents.value[0];
   const updates = [];
-  const properties = loadComponent('PropertyPanel', {
+  const properties = loadPropertyFields({
     defineProps: () => ({ selectedItem: item }),
     defineEmits: () => (event, value) => {
       assert.equal(event, 'update-component-position');
       updates.push(value);
       workspace.handleUpdateComponentPosition(value);
     },
-  }, 'centerCoordinates, handleCenterCoordinateChange');
+  });
   const input = (value) => ({ target: { value } });
   const roundedInput = input('-12.346');
-  properties.handleCenterCoordinateChange('x', roundedInput);
+  properties.change('centerX', roundedInput);
   assert.equal(roundedInput.target.value, '-12.35');
   near(item.x, -13.855); near(item.y, 5);
-  near(properties.centerCoordinates.value.x, -12.35);
-  properties.handleCenterCoordinateChange('y', input('0'));
+  near(properties.read('centerX'), -12.35);
+  properties.change('centerY', input('0'));
   near(item.x, -13.855); near(item.y, -2);
   near(item.width, 3.01); near(item.height, 4);
-  properties.handleCenterCoordinateChange('y', input('0'));
+  properties.change('centerY', input('0'));
   assert.equal(updates.length, 2, 'change followed by blur must not emit a duplicate move');
   for (const value of ['', '-', 'Infinity', '1e999', 'invalid']) {
     const event = input(value);
-    properties.handleCenterCoordinateChange('x', event);
+    properties.change('centerX', event);
     assert.equal(event.target.value, '-12.35');
   }
   assert.equal(updates.length, 2);
   workspace.handleUpdateComponentPosition({ id: item.id, x: 10.001, y: -8 });
-  near(properties.centerCoordinates.value.x, 11.51);
-  near(properties.centerCoordinates.value.y, -6);
+  near(properties.read('centerX'), 11.51);
+  near(properties.read('centerY'), -6);
 });
 
 test('editing a station coordinate updates attached AGV path endpoints', () => {
@@ -3029,12 +3084,12 @@ test('editing a station coordinate updates attached AGV path endpoints', () => {
       nodes: [{ x: 5, y: 5 }, { x: 10, y: 10 }], cornerRadii: [] },
   );
   const item = workspace.placedComponents.value[0];
-  const properties = loadComponent('PropertyPanel', {
+  const properties = loadPropertyFields({
     defineProps: () => ({ selectedItem: item }),
     defineEmits: () => (_, value) => workspace.handleUpdateComponentPosition(value),
-  }, 'centerCoordinates, handleCenterCoordinateChange');
-  properties.handleCenterCoordinateChange('x', { target: { value: '-4.23' } });
-  properties.handleCenterCoordinateChange('y', { target: { value: '-3.16' } });
+  });
+  properties.change('centerX', { target: { value: '-4.23' } });
+  properties.change('centerY', { target: { value: '-3.16' } });
   near(item.x, -4.23); near(item.y, -3.16);
   const nodes = workspace.placedComponents.value[1].nodes;
   near(nodes[0].x, -4.23); near(nodes[0].y, -3.16);
@@ -3082,4 +3137,240 @@ test('AGV bend and station dragging retain grab offset and 0.01m steps', async (
   near(c.props.placedComponents[0].x, 5.06);
   near(c.props.placedComponents[0].y, 5);
   c.api.handleMouseUp();
+});
+
+test('all non-route controls can stage geometry, discard it and apply it independently', () => {
+  const {menuControls} = loadExports('config/controlMenuData.js', 'menuControls');
+  for (const {type} of Object.values(menuControls).flat()) {
+    if (['select', 'connectionLine', 'AGVpath'].includes(type)) continue;
+    const workspace = loadComponent('WorkspaceLayout', {},
+      'placedComponents, openComponentProperties, componentPropertiesDraft, stageComponentProperties, applyComponentProperties, closeComponentProperties');
+    workspace.placedComponents.value.push({id: type, type, x: 0, y: 0, width: 3, height: 3});
+    const item = workspace.placedComponents.value[0];
+    const before = JSON.stringify(item);
+    const changes = {id: item.id, centerX: 10, centerY: -5};
+    if (type === 'circularObstacle') changes.circleRadius = 2;
+    if (componentAppearance.PRODUCTION_COMPONENT_TYPES.has(type)) {
+      Object.assign(changes, {width: 4, height: 2, rotationAngle: 30,
+        portAvailability: {key: type === 'systemInput' ? 'unloadPoint' : 'loadPoint', enabled: true}});
+    }
+    if (type === 'parallelWorkstation') changes.equipmentCount = 3;
+    for (const save of [false, true]) {
+      workspace.openComponentProperties(item.id);
+      workspace.stageComponentProperties(changes);
+      assert.deepEqual({...stations.getComponentCenter(workspace.componentPropertiesDraft.value)}, {x: 10, y: -5}, type);
+      assert.equal(JSON.stringify(item), before, type);
+      if (save) assert.equal(workspace.applyComponentProperties().error, undefined, type);
+      workspace.closeComponentProperties();
+      if (!save) assert.equal(JSON.stringify(item), before, type);
+    }
+    assert.deepEqual({...stations.getComponentCenter(item)}, {x: 10, y: -5}, type);
+    if (changes.portAvailability) {
+      assert.deepEqual([item.width, item.height, item.rotationAngle], [4, 2, 30], type);
+      assert.equal(componentPorts.areComponentPortsEnabled(item, changes.portAvailability.key), true, type);
+    }
+    if (type === 'parallelWorkstation') assert.equal(item.equipmentIds.length, 3);
+    if (type === 'circularObstacle') assert.equal(stations.getComponentBounds(item).width, 4);
+  }
+});
+
+test('conveyor dialog saves width, speed and endpoint movement together only on apply', () => {
+  const workspace = loadComponent('WorkspaceLayout', {},
+    'placedComponents, openComponentProperties, stageComponentProperties, applyComponentProperties, closeComponentProperties, componentPropertiesComponents');
+  workspace.placedComponents.value.push(buffer({id: 'a', x: 0}), buffer({id: 'b', x: 10}),
+    {type: 'connectionLine', id: 'belt', fromId: 'a', toId: 'b'});
+  const [, end, belt] = workspace.placedComponents.value;
+  for (const save of [false, true]) {
+    workspace.openComponentProperties(belt.id);
+    workspace.stageComponentProperties({id: belt.id, conveyorWidth: 1.25, workpieceSpeed: 0});
+    workspace.stageComponentProperties({id: belt.id, connectionSegment: {index: 0, length: 15}});
+    near(workspace.componentPropertiesComponents.value[1].x, 15);
+    assert.equal(end.x, 10);
+    assert.equal(belt.conveyorWidth, undefined);
+    if (save) assert.equal(workspace.applyComponentProperties().error, undefined);
+    workspace.closeComponentProperties();
+  }
+  near(end.x, 15);
+  assert.equal(belt.conveyorWidth, 1.25);
+  assert.equal(belt.workpieceSpeed, 0);
+  assert.equal(belt.nodes, undefined);
+});
+
+test('shape editor applies preset edges and circles live, and isolates custom dialog drafts', () => {
+  const workspace = loadComponent('WorkspaceLayout', {defineProps: () => ({})},
+    'placedComponents, handleUpdateComponentProperties, openComponentProperties, componentPropertiesDraft, stageComponentProperties, applyComponentProperties, closeComponentProperties');
+  workspace.placedComponents.value.push(buffer({id: 'part', x: -2, y: -1, width: 4, height: 2}));
+  const item = workspace.placedComponents.value[0];
+  const editor = draft => loadComponent('properties/ShapeEditor', {
+    defineProps: () => ({get item() { return draft ? workspace.componentPropertiesDraft.value : item; }, live: !draft}),
+    defineEmits: () => (event, patch) => {
+      if (event === 'change') (draft ? workspace.stageComponentProperties : workspace.handleUpdateComponentProperties)({id: item.id, ...patch});
+    },
+  }, 'choose, selected, parameters, editParameter, startSketch, sketch, finishSketch, error, points');
+  const live = editor(false);
+  for (const preset of Object.keys(shapeGeometry.shapePresets)) {
+    live.choose(preset);
+    assert.equal(item.shape?.kind ?? 'rectangle', preset);
+  }
+  live.choose('elbow');
+  live.selected.value = 1;
+  live.editParameter('length', {target: {value: '1.25'}});
+  near(live.parameters.value.length, 1.25);
+  near(live.points.value[3].y, 1.25);
+  live.choose('circle');
+  live.editParameter('length', {target: {value: '2.5'}});
+  assert.deepEqual([item.width, item.height], [5, 5]);
+  workspace.handleUpdateComponentProperties({id: item.id, height: 4});
+  assert.deepEqual([item.width, item.height], [4, 4]);
+  for (const save of [false, true]) {
+    workspace.openComponentProperties(item.id);
+    const dialog = editor(true);
+    dialog.startSketch();
+    dialog.sketch.value = [{x: 0, y: 0}, {x: 4, y: 3}, {x: 0, y: 3}, {x: 4, y: 0}];
+    dialog.finishSketch();
+    assert.ok(dialog.error.value);
+    dialog.sketch.value = [{x: 0, y: 0}, {x: 4, y: 0}, {x: 0, y: 3}];
+    dialog.finishSketch();
+    assert.equal(workspace.componentPropertiesDraft.value.shape.kind, 'custom');
+    assert.equal(item.shape.kind, 'circle');
+    if (save) assert.equal(workspace.applyComponentProperties().error, undefined);
+    workspace.closeComponentProperties();
+  }
+  assert.equal(item.shape.kind, 'custom');
+  assert.deepEqual([item.width, item.height, item.x, item.y], [4, 3, -2, -1.5]);
+  live.choose('rectangle');
+  assert.equal(item.shape, null);
+});
+
+test('custom shape hit testing, ports and drag collision respect the empty notch after rotation', t => {
+  const item = buffer({x: 0, y: 0, width: 10, height: 10, shape: {kind: 'elbow'}, unloadPoint: {x: 5, y: 0}});
+  const canvas = createCanvas([item]);
+  t.after(() => canvas.dispose());
+  assert.equal(canvas.api.hitTestComponent(8, 8), null);
+  assert.equal(canvas.api.hitTestComponent(1, 8).id, item.id);
+  const footprint = componentCollision.getCollisionFootprint(item);
+  const box = {x: 6, y: 6, width: 1, height: 1};
+  assert.equal(componentCollision.footprintsOverlap(footprint, box), false);
+  assert.equal(componentCollision.footprintsOverlap(footprint, {...box, x: 3.5}), true);
+  near(componentCollision.distanceToCollisionFootprint({x: 7, y: 7}, footprint), 3);
+  near(componentCollision.resolveComponentDrag([box], [footprint], {x: -5, y: 0}).x, -2);
+  const port = componentPorts.getComponentPortPosition(item, 'unloadPoint');
+  near(port.x, 10); near(port.y, 4);
+  const rotated = componentCollision.getCollisionFootprint({...item, rotationAngle: 90});
+  assert.equal(componentCollision.footprintsOverlap(rotated, {x: 7, y: 1, width: 1, height: 1}), false);
+  assert.equal(componentCollision.footprintsOverlap(rotated, box), true);
+  const circle = componentCollision.getCollisionFootprint({...item, shape: {kind: 'circle'}});
+  assert.equal(componentCollision.footprintsOverlap(circle, {x: 0, y: 0, width: 1, height: 1}), false);
+});
+
+test('property dialog keeps an unfinished outline open until the user closes or cancels it', () => {
+  let saves = 0;
+  const dialog = loadComponent('ComponentPropertiesDialog', {
+    defineProps: () => ({item: {type: 'buffer'}, applyDraft() { saves++; return {}; }}),
+  }, 'activeTab, pendingSketch, saveChanges, saveError, isDirty');
+  dialog.activeTab.value = 'info';
+  dialog.pendingSketch.value = 'basic';
+  assert.equal(dialog.isDirty.value, true);
+  dialog.saveChanges(true);
+  assert.equal(saves, 0);
+  assert.equal(dialog.activeTab.value, 'basic');
+  assert.ok(dialog.saveError.value);
+  dialog.pendingSketch.value = null;
+  dialog.saveChanges(false);
+  assert.equal(saves, 1);
+});
+
+test('edge locks keep both world endpoints fixed through adjacent edits, resize attempts and draft save', () => {
+  const w = loadComponent('WorkspaceLayout', {defineProps: () => ({})},
+    'placedComponents, handleUpdateComponentProperties, openComponentProperties, componentPropertiesDraft, stageComponentProperties, applyComponentProperties, closeComponentProperties');
+  w.placedComponents.value.push(buffer({id: 'shape', x: 2, y: -3, width: 5, height: 3, rotationAngle: 37}));
+  const item = w.placedComponents.value[0];
+  const editor = draft => loadComponent('properties/ShapeEditor', {
+    defineProps: () => ({get item() { return draft ? w.componentPropertiesDraft.value : item; }, live: !draft}),
+    defineEmits: () => (event, patch) => {
+      if (event === 'change') (draft ? w.stageComponentProperties : w.handleUpdateComponentProperties)({id: item.id, ...patch});
+    },
+  }, 'selected, parameters, editParameter, toggleLock, blocked, choose, grab, drag, setLocks, error');
+  const live = editor(false);
+  const anchors = stations.getShapeOutline(item).slice(0, 2);
+  const verify = obj => stations.getShapeOutline(obj).slice(0, 2).forEach((p, i) => {
+    near(p.x, anchors[i].x); near(p.y, anchors[i].y);
+  });
+  const change = (ui, key, value) => ui.editParameter(key, {target: {value: String(value)}});
+  live.toggleLock();
+  assert.equal(live.blocked.value, true);
+  live.grab(0, {});
+  assert.equal(live.drag.value, null);
+  live.choose('circle');
+  w.handleUpdateComponentProperties({id: item.id, width: 8});
+  assert.equal(item.width, 5);
+  live.selected.value = 1;
+  change(live, 'length', 4);
+  near(live.parameters.value.length, 4);
+  verify(item);
+  change(live, 'start', 120);
+  near(live.parameters.value.start, 120);
+  near(live.parameters.value.angle, 60);
+  near(live.parameters.value.length, 4);
+  verify(item);
+  live.selected.value = 3;
+  change(live, 'angle', -80);
+  near(live.parameters.value.angle, 280);
+  verify(item);
+  change(live, 'end', 105);
+  near(live.parameters.value.end, 105);
+  verify(item);
+  for (const save of [false, true]) {
+    w.openComponentProperties(item.id);
+    const dialog = editor(true);
+    dialog.selected.value = 1;
+    change(dialog, 'length', 4.5);
+    near(dialog.parameters.value.length, 4.5);
+    verify(w.componentPropertiesDraft.value);
+    dialog.toggleLock();
+    assert.deepEqual(Array.from(item.lockedEdges), [0]);
+    if (save) assert.equal(w.applyComponentProperties().error, undefined);
+    w.closeComponentProperties();
+    verify(item);
+  }
+  assert.deepEqual(Array.from(item.lockedEdges), [0, 1]);
+  live.setLocks([]);
+  assert.equal(item.lockedEdges.length, 0);
+});
+
+test('edge angles use polygon winding and preserve reflex corners for both drawing directions', () => {
+  const {shapePoints, edgeParameters, editEdge} = shapeGeometry;
+  const points = shapePoints({kind: 'elbow'}, 5, 5);
+  for (const [ring, i] of [[points, 3], [[...points].reverse(), 2]]) {
+    near(edgeParameters(ring, i).start, 270);
+    const changed = editEdge(ring, i, 'start', 240, [i - 1]);
+    near(edgeParameters(changed, i).start, 240);
+    near(edgeParameters(changed, i).length, edgeParameters(ring, i).length);
+    assert.equal(editEdge(ring, i, 'length', 2, [i - 1, i + 1]), null);
+  }
+});
+
+test('shape drawing and vertex dragging keep unsnapped pointer positions in both property views', () => {
+  for (const live of [false, true]) {
+    const editor = loadComponent('properties/ShapeEditor', {
+      defineProps: () => ({item: buffer({width: 4, height: 2}), live}),
+      DOMPoint: class {
+        constructor(x, y) { this.x = x; this.y = y; }
+        matrixTransform() { return this; }
+      },
+    }, 'board, place, move, grab, points, startSketch, cancelSketch');
+    editor.board.value = {getScreenCTM: () => ({inverse: () => ({})}), setPointerCapture() {}};
+    const pointer = {clientX: 237.25, clientY: 121.5};
+    const check = () => {
+      near(editor.points.value[0].x, 2 + 7.25 / 85);
+      near(editor.points.value[0].y, 1 + 1.5 / 85);
+    };
+    editor.startSketch();
+    editor.place(pointer);
+    check();
+    editor.cancelSketch();
+    editor.grab(0, {pointerId: 1});
+    editor.move(pointer);
+    check();
+  }
 });

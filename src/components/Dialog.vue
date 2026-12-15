@@ -130,9 +130,16 @@ const segmentValid = computed(() => !!props.connectionSegment && Number.isFinite
     Number.isFinite(segmentDraft.angle) && Math.abs(segmentDraft.angle) <= 360);
 function saveConnectionSegment() {
     if (!segmentValid.value) return;
-    emit('save', {itemId: props.item.id, dialogType: props.dialogType,
-        properties: {connectionSegment: {index: props.connectionSegment.index,
-            length: roundRouteParameter(segmentDraft.length), angle: roundRouteParameter(segmentDraft.angle)}}});
+    const connectionSegment = {index: props.connectionSegment.index};
+    for (const key of ['length', 'angle']) {
+        const value = roundRouteParameter(segmentDraft[key]);
+        if (value !== roundRouteParameter(props.connectionSegment[key])) connectionSegment[key] = value;
+    }
+    if (connectionSegment.length === undefined && connectionSegment.angle === undefined) {
+        emit('close');
+        return;
+    }
+    emit('save', {itemId: props.item.id, dialogType: props.dialogType, properties: {connectionSegment}});
 }
 const radiusMaximum = computed(() => Math.floor((props.connectionCorner?.maxRadius ?? 0) * 100) / 100);
 const radiusDraft = ref(props.connectionCorner ? Math.min(roundRouteParameter(props.connectionCorner.radius), radiusMaximum.value) : '');

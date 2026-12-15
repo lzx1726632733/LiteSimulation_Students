@@ -1,5 +1,6 @@
 import {RESIZABLE_COMPONENT_TYPES, RESIZABLE_COMPONENT_TYPES_WITHOUT_PORTS} from './componentAppearance.js';
 import {getComponentBounds, getComponentCenter, getComponentFootprint, getComponentRotationDegrees} from './stations.js';
+import {insideOutline, nearestBoundary, shapePoints} from './shapeGeometry.js';
 
 export const COMPONENT_PORT_COLORS = {load: '#16a34a', unload: '#dc2626'};
 const PORT_GROUP_FIELDS = {conveyor: 'conveyorPortsEnabled', agv: 'agvPortsEnabled'};
@@ -45,7 +46,18 @@ function rotateOffsetDegrees({x, y}, degrees) {
     return {x: x * cosine - y * sine, y: x * sine + y * cosine};
 }
 
-function fitOffset(point, {width, height}) {
+function fitOffset(point, {width, height}, shape) {
+    if (shape?.kind === 'circle') {
+        const ratio = Math.min(1, (width / 2) / Math.hypot(point.x, point.y));
+        return {x: point.x * ratio, y: point.y * ratio};
+    }
+    if (shape) {
+        const vertices = shapePoints(shape, width, height);
+        const local = {x: point.x + width / 2, y: point.y + height / 2};
+        if (insideOutline(local, vertices)) return {...point};
+        const nearest = nearestBoundary(local, vertices);
+        return {x: nearest.x - width / 2, y: nearest.y - height / 2};
+    }
     return {
         x: Math.max(-width / 2, Math.min(width / 2, point.x)),
         y: Math.max(-height / 2, Math.min(height / 2, point.y)),
@@ -60,7 +72,7 @@ function localOffset(component, {key, side, group}, bounds) {
         : {x: side * bounds.width / 2, y: 0};
     const point = Number.isFinite(saved?.x) && Number.isFinite(saved?.y)
         ? saved : defaultPoint;
-    return fitOffset(point, bounds);
+    return fitOffset(point, bounds, component.shape);
 }
 
 export function getLocalComponentPorts(component) {
@@ -98,6 +110,10 @@ export function isValidComponentPortOffset(component, point) {
     if (!Number.isFinite(point?.x) || !Number.isFinite(point?.y)) return false;
     const local = rotateOffsetDegrees(point, -getComponentRotationDegrees(component));
     const {width, height} = getComponentBounds(component);
+    if (component.shape) {
+        const fitted = fitOffset(local, {width, height}, component.shape);
+        return Math.hypot(local.x - fitted.x, local.y - fitted.y) < 1e-8;
+    }
     return Math.abs(local.x) <= width / 2 && Math.abs(local.y) <= height / 2;
 }
 
@@ -108,5 +124,5 @@ export function setComponentPortOffset(component, key, point) {
 
 export function fitComponentPorts(component, previousPorts) {
     const bounds = getComponentBounds(component);
-    for (const [key, point] of Object.entries(previousPorts)) component[key] = fitOffset(point, bounds);
+    for (const [key, point] of Object.entries(previousPorts)) component[key] = fitOffset(point, bounds, component.shape);
 }

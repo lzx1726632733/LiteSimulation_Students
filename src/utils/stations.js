@@ -1,5 +1,6 @@
 
 import {CIRCULAR_OBSTACLE_TYPE, getCircleRadius} from './componentAppearance.js';
+import {shapePoints, pointBounds} from './shapeGeometry.js';
 
 // 站点的 x/y 始终表示中心，尺寸以米保存。
 export const STATION_TYPES = [
@@ -65,12 +66,24 @@ const ROTATABLE_PRODUCTION_TYPES = new Set([
   'assemblyWorkstation', 'disassemblyWorkstation', 'buffer',
 ]);
 
+export const getShapeOutline = component => {
+  const {width, height} = getComponentBounds(component);
+  const center = getComponentCenter(component);
+  const angle = -getComponentRotationDegrees(component) * Math.PI / 180;
+  const cos = Math.cos(angle), sin = Math.sin(angle);
+  return shapePoints(component.shape, width, height).map(point => {
+    const x = point.x - width / 2, y = point.y - height / 2;
+    return {x: center.x + x * cos - y * sin, y: center.y + x * sin + y * cos};
+  });
+};
+
 export const getComponentFootprint = (component) => {
   if (component.type === 'node' && getStationType(component).value === 'junction') {
     return {x: component.x, y: component.y, width: 0, height: 0};
   }
   const bounds = getComponentBounds(component);
-  if (component.type === CIRCULAR_OBSTACLE_TYPE) return bounds;
+  if (component.type === CIRCULAR_OBSTACLE_TYPE || component.shape?.kind === 'circle') return bounds;
+  if (component.shape) return pointBounds(getShapeOutline(component));
   if (ROTATABLE_PRODUCTION_TYPES.has(component.type)) {
     const angle = getComponentRotationDegrees(component) * Math.PI / 180;
     const width = Math.abs(bounds.width * Math.cos(angle)) + Math.abs(bounds.height * Math.sin(angle));
