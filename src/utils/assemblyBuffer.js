@@ -1,9 +1,7 @@
-import {createInputRule} from './inputRules.js';
+import {partOptions} from './partTypeRegistry.js';
 
 export function getAssemblyPartTypes(components) {
-    return [...new Set(components.filter(item => item.type === 'systemInput')
-        .flatMap(item => item.inputRuleRows ?? [createInputRule()])
-        .map(row => row.partType?.trim()).filter(Boolean))];
+    return partOptions(components).map(entry => entry.partType);
 }
 
 export function getAssemblyBufferError(capacity, rows) {

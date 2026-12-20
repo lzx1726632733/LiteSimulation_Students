@@ -65,3 +65,9 @@ test('ingredient names are optional and manual edits survive saving', () => {
     saved[0].components[0].name = '';
     assert.equal(api.copyAssemblyRows(saved)[0].components[0].name, '');
 });
+
+test('rejects a recipe consuming its own output even with extra whitespace', () => {
+    const row = recipe();
+    row.components[0].partType = ' ' + row.partType + ' ';
+    assert.match(api.getAssemblyTableError([row]), /不能与.*相同/);
+});

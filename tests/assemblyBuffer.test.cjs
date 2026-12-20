@@ -6,6 +6,8 @@ const vm = require('node:vm');
 const read = name => fs.readFileSync(path.join(__dirname, '../src/utils', name), 'utf8');
 const {getAssemblyPartTypes, getAssemblyBufferError} = vm.runInNewContext(
     read('inputRules.js').replace(/export /g, '') + '\n' +
+    read('componentLabel.js').replace(/export /g, '') + '\n' +
+    read('partTypeRegistry.js').replace(/^import .*;\r?$/gm, '').replace(/export /g, '') + '\n' +
     read('assemblyBuffer.js').replace(/^import .*;\r?$/gm, '').replace(/export /g, '') +
     '\n;({getAssemblyPartTypes, getAssemblyBufferError})');
 

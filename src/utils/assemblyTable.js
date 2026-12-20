@@ -25,6 +25,7 @@ export function getAssemblyTableError(rows) {
         const parts = new Set();
         for (const part of row.components) {
             if (!part || typeof part.partType !== 'string' || !part.partType.trim()) return prefix + '请填写组成工件类型。';
+            if (part.partType.trim() === row.partType.trim()) return prefix + '组成工件类型不能与装配件类型相同。';
             if (part.name != null && typeof part.name !== 'string') return prefix + '组成工件名称无效。';
             if (parts.has(part.partType.trim())) return prefix + '组成工件类型重复，请合并数量。';
             parts.add(part.partType.trim());
@@ -35,7 +36,7 @@ export function getAssemblyTableError(rows) {
 }
 
 export function copyAssemblyRows(rows) {
-    return rows.map(row => ({partType: row.partType.trim(), name: row.name, fillColor: row.fillColor, outputQuantity: row.outputQuantity ?? 1,
+    return rows.map(row => ({partType: row.partType.trim(), name: row.name, partIcon: row.partIcon, partSize: row.partSize, fillColor: row.fillColor, outputQuantity: row.outputQuantity ?? 1,
         assemblyTime: {distribution: row.assemblyTime.distribution, parameters: [...row.assemblyTime.parameters]},
         setupTime: {distribution: row.setupTime.distribution, parameters: [...row.setupTime.parameters]},
         components: row.components.map(part => ({partType: part.partType.trim(), name: part.name ?? '', quantity: part.quantity}))}));

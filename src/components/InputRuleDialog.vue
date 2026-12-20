@@ -10,7 +10,7 @@
                 <thead><tr><th>序号</th><th>类别</th><th>名称</th><th>颜色</th><th title="每次随机选择类别的相对权重，支持小数">相对比例</th><th>概率</th></tr></thead>
                 <tbody><tr v-for="(row, index) in rows" :key="index" :class="{selected: selected === index}" @click="selected = index" @focusin="selected = index">
                     <td>{{ index + 1 }}</td>
-                    <td><input v-model="row.partType" :aria-label="`第${index + 1}行类别`"/></td>
+                    <td><PartTypeInput :model-value="row.partType" :options="options" @update:model-value="changePartType(row, $event, options, true)" :label="`第${index + 1}行类别`"/></td>
                     <td><input v-model="row.name" :aria-label="`第${index + 1}行名称`"/></td>
                     <td><input v-model="row.fillColor" type="color" :aria-label="`第${index + 1}行颜色`"/></td>
                     <td><input v-model.number="row.relativeWeight" type="number" min="0" step="any" title="随机选择的相对权重，支持小数；0 表示不产生" :aria-label="`第${index + 1}行相对比例`"/></td>
@@ -24,16 +24,23 @@
 </template>
 <script setup>
 import {computed, ref} from 'vue';
+import PartTypeInput from './PartTypeInput.vue';
+import {partRegistry, partOptions, changePartType} from '../utils/partTypeRegistry.js';
 import Dialog from './Dialog.vue';
 import {getComponentLabel} from '../utils/componentLabel.js';
 import {createInputRule, createNextInputRule, copyInputRule, getInputRuleValidationMessage, getInputRuleProbabilities} from '../utils/inputRules.js';
-const props = defineProps({item: {type: Object, required: true}});
+const props = defineProps({components: {type: Array, default: () => []}, item: {type: Object, required: true}});
+const options = computed(() => partOptions(props.components));
 const emit = defineEmits(['close', 'save']);
 const rows = ref((props.item.inputRuleRows ?? [createInputRule()]).map(copyInputRule));
 const selected = ref(null);
 const error = computed(() => getInputRuleValidationMessage(rows.value));
 const probabilities = computed(() => getInputRuleProbabilities(rows.value));
-function addRow() { rows.value.push(createNextInputRule(rows.value)); selected.value = rows.value.length - 1; }
+function addRow() {
+    const others = props.components?.filter(item => item.id !== props.item.id);
+    rows.value.push(createNextInputRule([...rows.value, ...partRegistry(others).values()]));
+    selected.value = rows.value.length - 1;
+}
 function removeRow() { if (selected.value === null) return; rows.value.splice(selected.value, 1); selected.value = null; }
 function save() {
     if (error.value) return;

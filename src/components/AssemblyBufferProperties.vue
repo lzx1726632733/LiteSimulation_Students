@@ -42,8 +42,8 @@ import Dialog from './Dialog.vue';
 import PartTypeInput from './PartTypeInput.vue';
 import settingsIcon from '../assets/icons/settings.svg';
 import {getComponentLabel} from '../utils/componentLabel.js';
-import {getAssemblyPartTypes, getAssemblyBufferError} from '../utils/assemblyBuffer.js';
-import {getDisassemblyParts} from '../utils/disassemblyParts.js';
+import {getAssemblyBufferError} from '../utils/assemblyBuffer.js';
+import {partOptions} from '../utils/partTypeRegistry.js';
 const props = defineProps({item: {type: Object, required: true}, components: {type: Array, required: true}});
 const emit = defineEmits(['change', 'editing-change']);
 const uid = useId();
@@ -54,8 +54,7 @@ const fieldError = ref('');
 const draftCapacity = ref(0);
 const rows = ref([]);
 const selected = ref(null);
-const partTypes = computed(() => props.item.type === 'disassemblyWorkstation'
-    ? getDisassemblyParts(props.components).map(part => part.partType) : getAssemblyPartTypes(props.components));
+const partTypes = computed(() => partOptions(props.components));
 const allocated = computed(() => rows.value.reduce((sum, row) => sum + (Number.isSafeInteger(row.capacity) ? row.capacity : 0), 0));
 const error = computed(() => getAssemblyBufferError(draftCapacity.value, rows.value));
 const savedError = computed(() => props.item.bufferAllocations

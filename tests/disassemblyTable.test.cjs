@@ -9,6 +9,7 @@ const api = vm.runInNewContext(read('workstationProperties.js').replace(/export 
     '\n;({createDisassemblyRow, copyDisassemblyRows, getDisassemblyTableError, TIME_DISTRIBUTIONS})');
 function recipe() {
     const row = api.createDisassemblyRow([]);
+    row.partType = 'Assembly1';
     row.outputs = [{partType: 'Part1', quantity: 2}, {partType: 'Part2', quantity: 1}];
     return row;
 }
@@ -36,14 +37,14 @@ test('rejects invalid recipes and output part quantities', () => {
     assert.ok(api.getDisassemblyTableError([recipe(), recipe()]));
     assert.equal(api.getDisassemblyTableError([]), '');
 });
-test('saved recipes copy nested data and new rows use an unused type', () => {
+test('saved recipes copy nested data and new inputs start blank', () => {
     const row = recipe();
     const copy = api.copyDisassemblyRows([row]);
     copy[0].outputs[0].quantity = 9;
     copy[0].disassemblyTime.parameters[0] = 900;
     assert.equal(row.outputs[0].quantity, 2);
     assert.equal(row.disassemblyTime.parameters[0], 60);
-    assert.equal(api.createDisassemblyRow([row]).partType, 'Disassembly2');
+    assert.equal(api.createDisassemblyRow().partType, '');
 });
 
 test('input quantity is preserved and older recipes default to one', () => {
@@ -76,4 +77,10 @@ test('disassembly preserves consumed quantity separately from multiple output qu
     assert.deepEqual(Array.from(saved.outputs, part => part.quantity), [8, 2]);
     assert.equal(saved.outputQuantity, undefined);
     assert.equal(saved.components, undefined);
+});
+
+test('rejects a recipe consuming its own output even with extra whitespace', () => {
+    const row = recipe();
+    row.outputs[0].partType = ' ' + row.partType + ' ';
+    assert.match(api.getDisassemblyTableError([row]), /不能与.*相同/);
 });

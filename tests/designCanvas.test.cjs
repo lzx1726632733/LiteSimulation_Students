@@ -27,7 +27,7 @@ const canvasGeometryUtils = vm.runInNewContext(fs.readFileSync(
 const componentCollision = vm.runInNewContext(fs.readFileSync(
   path.resolve(__dirname, '../src/utils/componentCollision.js'), 'utf8',
 ).replace(/^import .*;\r?$/gm, '').replace(/export function /g, 'function ') +
-  '\n;({distanceToCollisionFootprint,getCollisionFootprint,footprintsOverlap,hasComponentCollision,resolveComponentDrag})',
+  '\n;({distanceToCollisionFootprint,getCollisionFootprint,getContactNormals,footprintsOverlap,hasComponentCollision,resolveComponentDrag})',
 {...stations, ...componentAppearance, ...shapeGeometry});
 test('station defaults to a point junction while retaining editable dimensions', () => {
   const node = {type: 'node', x: 5, y: 6, width: 4, height: 2};
@@ -150,11 +150,11 @@ test('rotated edge intersection alignment satisfies both edge constraints withou
 const componentPorts = vm.runInNewContext(fs.readFileSync(
   path.resolve(__dirname, '../src/utils/componentPorts.js'), 'utf8',
 ).replace(/^import .*;\r?$/gm, '').replace(/export (const|function) /g, '$1 ') +
-  '\n;({COMPONENT_PORT_COLORS,areComponentPortsEnabled,setComponentPortsEnabled,getComponentPorts,getComponentPortOffset,getComponentPortPosition,isValidComponentPortOffset,setComponentPortOffset,getLocalComponentPorts,fitComponentPorts,getAgvEndpointPosition,formatAgvEndpointLabel})',
+  '\n;({COMPONENT_PORT_COLORS,areComponentPortsEnabled,setComponentPortsEnabled,getComponentPorts,getComponentPortOffset,getComponentPortPosition,isValidComponentPortOffset,setComponentPortOffset,getLocalComponentPorts,fitComponentPorts,getAgvEndpointPosition,resolveAgvPortKey,formatAgvEndpointLabel})',
 {...stations, ...componentAppearance, ...shapeGeometry});
-const {alignBounds, alignPolygonEdges} = vm.runInNewContext(fs.readFileSync(
+const {alignBounds, alignPolygonEdges, findPortMidpoint} = vm.runInNewContext(fs.readFileSync(
   path.resolve(__dirname, '../src/utils/alignment.js'), 'utf8',
-).replace(/export const /g, 'const ') + '\n;({alignBounds, alignPolygonEdges})');
+).replace(/export const /g, 'const ') + '\n;({alignBounds, alignPolygonEdges, findPortMidpoint})');
 const workstationProperties = vm.runInNewContext(fs.readFileSync(
   path.resolve(__dirname, '../src/utils/workstationProperties.js'), 'utf8',
 ).replace(/export (const|function) /g, '$1 ') +
@@ -163,6 +163,11 @@ const inputRules = vm.runInNewContext(fs.readFileSync(
   path.resolve(__dirname, '../src/utils/inputRules.js'), 'utf8',
 ).replace(/export (const|function) /g, '$1 ') +
   '\n;({INPUT_PROPERTY_DEFAULTS,isValidInputProperty,createInputRule,createNextInputRule,copyInputRule,getInputRuleValidationMessage,getInputRuleProbabilities})');
+const registryApi = vm.runInNewContext(fs.readFileSync(
+  path.resolve(__dirname, '../src/utils/partTypeRegistry.js'), 'utf8',
+).replace(/^import .*;\r?$/gm, '').replace(/export /g, '') +
+  '\n;({partRegistry,checkPartChanges,partOptions,recipeOptions,changePartType})',
+  {...inputRules, getComponentLabel: item => item.id});
 const connectionGeometry = vm.runInNewContext(fs.readFileSync(
   path.resolve(__dirname, '../src/utils/connectionLine.js'), 'utf8',
 ).replace(/^import .*;\r?$/gm, '').replace(/export (const|function) /g, '$1 ') +
@@ -239,7 +244,7 @@ function createCanvas(items = [], onPlacementDone, handlers = {}) {
 
     ...componentPorts,
     ...connectionGeometry,
-    alignBounds, alignPolygonEdges,
+    alignBounds, alignPolygonEdges, findPortMidpoint,
     ...vue, document, defineProps: () => props, defineEmits: () => emit, defineExpose() {},
     onMounted: (callback) => mounted.push(callback),
     onBeforeUnmount: (callback) => cleanup.push(callback),
@@ -259,7 +264,8 @@ function createCanvas(items = [], onPlacementDone, handlers = {}) {
   };
   const script = descriptor.scriptSetup.content.replace(/^import[\s\S]*?from\s+['"][^'"]+['"];?\r?$/gm, '');
   const exports = `({ canvas, canvasContainer, ppm, viewOrigin, canvasWidth, canvasHeight,
-    alignmentGuides, cursorX, cursorY, cursorStyle, showCursor,
+    alignmentGuides, cursorX, cursorY, cursorStyle, showCursor, prepareCopies, revealCopies,
+    portMarkers, portHint, drawPortMarker,
     metersPerCell, panning, selectionBox, isComponentSelected, imageCache, handleWheel, resetZoom, focusComponent,
     handleMouseDown, handleMouseMove, handleMouseUp, handleMouseEnter, handleMouseLeave, handleDoubleClick,
     handleCanvasKeyDown, handleCanvasContextMenu, handlePointerCancel, handleWindowBlur, getCanvasMousePosition, undoDraftPoint, finishCanvasDrag,
@@ -869,6 +875,181 @@ test('placement preview and final coordinates agree for automatic center and edg
   assert.equal(c.api.alignmentGuides.value.length, 0);
 });
 
+test('auto alignment toggle clears guides and bypasses snapping for placement and dragging', async t => {
+  const c = createCanvas([
+    buffer({id: 'a', x: -6, y: 1, unloadPointEnabled: true}),
+    buffer({id: 'b', x: 4, y: 1, loadPointEnabled: true}),
+  ]);
+  t.after(() => c.dispose());
+  c.props.activeControl = {type: 'node', stationType: 'junction'};
+  await vue.nextTick();
+  const move = c.pointer(.624, 2.583);
+  c.api.handleMouseMove(move);
+  assert.equal(c.api.alignmentGuides.value[0].kind, 'midpoint');
+  c.props.autoAlignment = false;
+  await vue.nextTick();
+  assert.equal(c.api.alignmentGuides.value.length, 0);
+  c.api.handleMouseMove(move);
+  near(c.api.cursorX.value, .62);
+  near(c.api.cursorY.value, 2.58);
+  await c.api.handleMouseDown(move);
+  near(c.props.placedComponents[2].x, .62);
+  near(c.props.placedComponents[2].y, 2.58);
+  c.props.activeControl = {type: 'select'};
+  await vue.nextTick();
+  await c.api.handleMouseDown(c.pointer(.62, 2.58));
+  c.api.handleMouseMove(c.pointer(.73, 2.6));
+  near(c.props.placedComponents[2].x, .73);
+  assert.equal(c.api.alignmentGuides.value.length, 0);
+  c.props.autoAlignment = true;
+  await vue.nextTick();
+  c.api.handleMouseMove(c.pointer(.73, 2.6));
+  near(c.props.placedComponents[2].x, .5);
+  near(c.props.placedComponents[2].y, 2.5);
+});
+
+test('station midpoint picks the nearest pair from different components and respects locked axes', () => {
+  const targets = [
+    {id: 'a', ports: [{x: -4, y: 1}, {x: 4, y: 1}]},
+    {id: 'b', ports: [{x: 4.1, y: 1.06}, {x: 4.04, y: 1.02}]},
+  ];
+  const center = {x: 0, y: 1};
+  assert.equal(findPortMidpoint(center, targets.slice(0, 1), .1), null);
+  assert.equal(findPortMidpoint(center, targets, .1, 'y'), null);
+  const match = findPortMidpoint(center, targets, .1);
+  near(match.midpoint.x, .02);
+  near(match.midpoint.y, 1.01);
+  assert.equal(findPortMidpoint(center, targets, .01), null);
+});
+
+for (const [stationType, dx, dy] of [['junction', 8, 0], ['parking', 0, 8], ['elevator', 8, 8]]) {
+  test('station midpoint preview and placement between enabled ports: ' + stationType, async t => {
+    const c = createCanvas([
+      buffer({id: 'a', x: -5.5, y: -5.5, agvUnloadPointEnabled: true, agvUnloadPoint: {x: .31, y: .23}}),
+      buffer({id: 'b', x: -5.5 + dx, y: -5.5 + dy, loadPointEnabled: true, loadPoint: {x: .31, y: .23}}),
+    ]);
+    t.after(() => c.dispose());
+    c.api.ppm.value = 40;
+    c.api.viewOrigin.value = {x: -12, y: 7};
+    c.props.activeControl = {type: 'node', stationType};
+    await vue.nextTick();
+    const x = -3.69 + dx / 2, y = -3.77 + dy / 2;
+    const move = c.pointer(x + .08, y - .07);
+    c.api.handleMouseMove({...move, altKey: true});
+    near(c.api.cursorX.value, x + .08);
+    near(c.api.cursorY.value, y - .07);
+    c.api.handleMouseMove(move);
+    near(c.api.cursorX.value, x);
+    near(c.api.cursorY.value, y);
+    assert.equal(c.api.alignmentGuides.value[0].kind, 'midpoint');
+    c.api.drawGridNow();
+    await c.api.handleMouseDown(move);
+    const station = c.props.placedComponents.at(-1);
+    assert.equal(station.type, 'node');
+    near(station.x, x);
+    near(station.y, y);
+    assert.equal(c.api.alignmentGuides.value.length, 0);
+  });
+}
+
+test('station midpoint dragging uses the node center and ignores disabled reference ports', async t => {
+  const c = createCanvas([
+    buffer({id: 'a', x: -6, y: 1, unloadPointEnabled: true}),
+    buffer({id: 'b', x: 4, y: 1, loadPointEnabled: true}),
+    {id: 'junction', type: 'node', stationType: 'junction', x: -2, y: -3},
+  ]);
+  t.after(() => c.dispose());
+  c.api.ppm.value = 40;
+  c.api.viewOrigin.value = {x: -12, y: 7};
+  await c.api.handleMouseDown(c.pointer(-1.95, -3));
+  const move = c.pointer(.65, 2.54);
+  c.api.handleMouseMove(move);
+  near(c.props.placedComponents[2].x, .5);
+  near(c.props.placedComponents[2].y, 2.5);
+  assert.equal(c.api.alignmentGuides.value[0].kind, 'midpoint');
+  c.props.placedComponents[0].unloadPointEnabled = false;
+  c.api.handleMouseMove(move);
+  near(c.props.placedComponents[2].x, .6);
+  assert.ok(!c.api.alignmentGuides.value.some(g => g.kind === 'midpoint'));
+});
+
+test('station midpoint drops its guide if a collision forces placement back to the grid', async t => {
+  const c = createCanvas([
+    buffer({id: 'a', x: -7, y: -1.5, unloadPointEnabled: true}),
+    buffer({id: 'b', x: 4, y: -1.5, loadPointEnabled: true}),
+    buffer({id: 'obstacle', x: -4.45, y: -1.5}),
+  ]);
+  t.after(() => c.dispose());
+  c.props.activeControl = {type: 'node', stationType: 'charging'};
+  await vue.nextTick();
+  c.api.handleMouseMove(c.pointer(.1, 0));
+  near(c.api.cursorX.value, .1);
+  assert.equal(c.api.alignmentGuides.value.length, 0);
+});
+
+test('placement centers on enabled rotated AGV ports and ignores disabled ports', async t => {
+  const c = createCanvas([buffer({id: 'ref', x: 3, y: 2, rotationAngle: 90,
+    agvLoadPointEnabled: true, agvLoadPoint: {x: 0, y: .7}})]);
+  t.after(() => c.dispose());
+  c.api.ppm.value = 50;
+  c.api.viewOrigin.value = {x: -10, y: 6};
+  c.props.activeControl = {type: 'buffer', name: 'Buffer', icon: 'buffer.svg'};
+  await vue.nextTick();
+  const move = c.pointer(5.25, -3);
+  c.api.handleMouseMove(move);
+  near(c.api.cursorX.value, 5.2);
+  assert.equal(c.api.alignmentGuides.value[0].kind, 'port');
+  c.props.placedComponents[0].agvLoadPointEnabled = false;
+  c.api.handleMouseMove(move);
+  near(c.api.cursorX.value, 5.25);
+  c.props.placedComponents[0].agvLoadPointEnabled = true;
+  await c.api.handleMouseDown(move);
+  near(c.props.placedComponents.at(-1).x + 1.5, 5.2);
+});
+
+test('dragging aligns moving conveyor ports with shared AGV ports, centers and edges without drift', async t => {
+  const c = createCanvas([
+    buffer({x: -8, y: -6, unloadPointEnabled: true, unloadPoint: {x: .3, y: 0}}),
+    buffer({id: 'ref', x: 3, y: 2, agvPortsEnabled: true,
+      agvLoadPoint: {x: .7, y: 0}, agvUnloadPoint: {x: .7, y: 0}}),
+  ]);
+  t.after(() => c.dispose());
+  c.api.ppm.value = 50;
+  c.api.viewOrigin.value = {x: -10, y: 6};
+  await c.api.handleMouseDown(c.pointer(-6.5, -4.5));
+  for (const target of [5.2, 4.5, 3, 5.2]) {
+    const move = c.pointer(target - .3 + .05, -4.5);
+    c.api.handleMouseMove(move);
+    const port = componentPorts.getComponentPortPosition(c.props.placedComponents[0], 'unloadPoint');
+    near(port.x, target);
+    const guide = c.api.alignmentGuides.value.find(g => g.axis === 'x');
+    near(guide.value, target);
+    assert.equal(guide.kind, 'port');
+    c.api.handleMouseMove({...move, altKey: true});
+    near(c.props.placedComponents[0].x + 1.8, target + .05);
+    assert.equal(c.api.alignmentGuides.value.length, 0);
+  }
+});
+
+test('a group snaps by a member port on the unlocked axis and preserves spacing', async t => {
+  const c = createCanvas([
+    buffer({id: 'a', x: -8, y: -5}),
+    buffer({id: 'b', x: -4, y: -5, agvLoadPointEnabled: true, agvLoadPoint: {x: 0, y: .7}}),
+    buffer({id: 'ref', x: 4, y: 1, loadPointEnabled: true, loadPoint: {x: 0, y: .4}}),
+  ]);
+  t.after(() => c.dispose());
+  c.api.ppm.value = 50;
+  c.api.viewOrigin.value = {x: -10, y: 6};
+  c.props.selectedIds = ['a', 'b'];
+  c.props.selectedId = 'a';
+  await c.api.handleMouseDown(c.pointer(-6.5, -3.5));
+  c.api.handleMouseMove(c.pointer(-6.48, 2.25, {shiftKey: true}));
+  near(c.props.placedComponents[1].y + 2.2, 2.9);
+  near(c.props.placedComponents[0].y, c.props.placedComponents[1].y);
+  near(c.props.placedComponents[0].x, -8);
+  assert.deepEqual([...c.api.alignmentGuides.value].map(g => g.axis), ['y']);
+});
+
 test('alignment ignores offscreen objects, connections and the dragged object itself', async (t) => {
   const c = createCanvas([
     buffer({ x: 0, y: 0 }),
@@ -1267,7 +1448,7 @@ function loadComponent(name, bindings, exposed) {
     ...componentAppearance,
 
     ...componentPorts,
-    ...inputRules, ...workstationProperties, ...connectionGeometry,
+    ...registryApi, ...inputRules, ...workstationProperties, ...connectionGeometry,
     createBootstrapTooltipDirective: () => ({}),
     AssemblyBufferProperties: {}, AssemblyTableProperties: {}, DisassemblyTableProperties: {},
     ...vue, onMounted() {}, onUnmounted() {}, onBeforeUnmount() {}, defineExpose() {},
@@ -1336,6 +1517,42 @@ test('station dialog stages type and geometry, applies linked paths and discards
   workspace.closeComponentProperties();
   assert.equal(saved.stationType, 'parking');
   assert.equal(saved.x, 12);
+});
+
+test('elevator stations share lift time across panel, dialog, undo and station type changes', () => {
+  const w = loadComponent('WorkspaceLayout', {},
+    'placedComponents, handleUpdateComponentProperties, openComponentProperties, componentPropertiesDraft, stageComponentProperties, applyComponentProperties, closeComponentProperties, undoCanvasEdit');
+  const id = 'lift';
+  w.placedComponents.value = [
+    {id, type: 'node', stationType: 'junction', x: 0, y: 0, width: 3, height: 3, index: 1},
+    {id: 'other', type: 'node', stationType: 'elevator', x: 20, y: 0, index: 2},
+  ];
+  const current = () => w.placedComponents.value[0];
+  const panel = loadComponent('PropertyPanel', {
+    defineProps: () => ({get selectedItem() { return current(); }}),
+    defineEmits: () => (_, patch) => w.handleUpdateComponentProperties(patch),
+  }, 'updateField');
+  panel.updateField({stationType: 'elevator'});
+  assert.equal(current().index, 1);
+  assert.equal(current().liftTime, 0);
+  panel.updateField({liftTime: 5.75});
+  for (const liftTime of [-1, NaN, Infinity]) panel.updateField({liftTime});
+  assert.equal(current().liftTime, 5.75);
+  w.openComponentProperties(id);
+  w.stageComponentProperties({id, liftTime: 12.5, rotationAngle: 45, width: 4, height: 2, centerX: 1, centerY: 2});
+  assert.equal(w.componentPropertiesDraft.value.liftTime, 12.5);
+  assert.equal(current().liftTime, 5.75);
+  assert.equal(w.applyComponentProperties().error, undefined);
+  assert.deepEqual(['liftTime','rotationAngle','width','height','x','y'].map(k => current()[k]), [12.5,45,4,2,1,2]);
+  w.stageComponentProperties({id, liftTime: 20});
+  w.closeComponentProperties();
+  assert.equal(current().liftTime, 12.5);
+  w.undoCanvasEdit();
+  assert.equal(current().liftTime, 5.75);
+  panel.updateField({stationType: 'parking'});
+  panel.updateField({liftTime: 100});
+  panel.updateField({stationType: 'elevator'});
+  assert.equal(current().liftTime, 5.75);
 });
 
 test('station dialog numeric fields reject invalid input and emit center coordinates', () => {
@@ -1913,6 +2130,53 @@ test('obstacle corners are visual only and the other three edges resize without 
   near(obstacle.y + obstacle.height, 8);
 });
 
+test('touching decimal bounds release even when roundoff leaves microscopic overlap', () => {
+  const a = {x: .1, y: 0, width: .2, height: 1};
+  const b = {x: .3, y: 0, width: 1, height: 1};
+  near(componentCollision.resolveComponentDrag([a], [b], {x: -.01, y: 0}).x, -.01);
+  near(componentCollision.resolveComponentDrag([b], [a], {x: .01, y: 0}).x, .01);
+  near(componentCollision.resolveComponentDrag([a], [b], {x: .01, y: 0}).x, 0);
+});
+
+for (const axis of ['x', 'y']) for (const sign of [-1, 1]) {
+  test('touching drag releases on the first pixel and snaps again on return ' + axis + sign, async t => {
+    const a = buffer({id: 'a', x: 0, y: 0});
+    const b = buffer({id: 'b', x: 0, y: 0, [axis]: -3 * sign});
+    const c = createCanvas([a, b]);
+    t.after(() => c.dispose());
+    c.api.ppm.value = 50;
+    c.api.viewOrigin.value = {x: -10, y: 7};
+    await c.api.handleMouseDown(c.pointer(1.5, 1.5));
+    const move = pixels => c.api.handleMouseMove(c.pointer(
+      1.5 + (axis === 'x' ? sign * pixels / 50 : 0),
+      1.5 + (axis === 'y' ? sign * pixels / 50 : 0)));
+    move(1);
+    near(a[axis], sign * .02);
+    assert.ok(!c.api.alignmentGuides.value.some(g => g.axis === axis));
+    move(4);
+    near(a[axis], sign * .08);
+    move(10);
+    near(a[axis], sign * .2);
+    move(3);
+    near(a[axis], 0);
+    move(-10);
+    near(a[axis], 0);
+  });
+}
+
+test('touching drag releases parallel rotated edges on a small outward movement', async t => {
+  const a = buffer({x: -1, y: -1, width: 2, height: 2, rotationAngle: 45});
+  const b = {...a, id: 'b', x: Math.SQRT2 - 1, y: Math.SQRT2 - 1};
+  const c = createCanvas([a, b]);
+  t.after(() => c.dispose());
+  c.api.ppm.value = 50;
+  c.api.viewOrigin.value = {x: -10, y: 7};
+  await c.api.handleMouseDown(c.pointer(0, 0));
+  c.api.handleMouseMove(c.pointer(-.02, -.02));
+  near(a.x, -1.02);
+  near(a.y, -1.02);
+});
+
 test('dragging cannot jump through a component and can slide along its edge', async (t) => {
   const moving = buffer({id: 'moving', x: -6, y: 0});
   const obstacle = buffer({id: 'obstacle', x: 0, y: -4, width: 4, height: 14});
@@ -1986,6 +2250,75 @@ test('an already overlapping layout can be separated without increasing the over
   assert.equal(right.x, 2.5);
   workspace.handleUpdateComponentPosition({id: 'right', x: 3, y: 0});
   assert.equal(right.x, 3);
+});
+
+test('Ctrl+C and Ctrl+V snapshot a box selection, fill gaps and undo each paste as a group', async t => {
+  const workspace = loadComponent('WorkspaceLayout', {},
+    'placedComponents, selectedIds, designCanvas, handleSelectComponents, canCopyComponents, canPasteComponents, copyComponents, pasteComponents, undoCanvasEdit');
+  const c = createCanvas([
+    buffer({x: -6, y: 0, bufferAllocations: [{partType: 'A', capacity: 7}]}),
+    buffer({id: 'component-3', index: 3, x: 1, y: 0}),
+    buffer({id: 'component-5', index: 5, x: 7, y: 0}),
+  ]);
+  t.after(() => c.dispose());
+  workspace.placedComponents.value = c.props.placedComponents;
+  workspace.designCanvas.value = vue.markRaw(c.api);
+  await c.api.handleMouseDown(c.pointer(-8, 6));
+  c.api.handleMouseMove(c.pointer(5, -2));
+  c.api.handleMouseUp(c.pointer(5, -2));
+  workspace.handleSelectComponents(c.props.selectedIds);
+  const target = Object.assign(new EventTarget(), {
+    document: {activeElement: null},
+    closest: selector => selector === '[data-workspace-panel]' ? {dataset: {workspacePanel: 'canvas'}} : null,
+  });
+  let mount, unmount;
+  const app = loadComponent('../App', {...shortcuts, window: target,
+    onMounted: fn => { mount = fn; }, onBeforeUnmount: fn => { unmount = fn; }}, 'workspaceRefs');
+  app.workspaceRefs.set(1, workspace);
+  mount();
+  t.after(unmount);
+  const press = key => !target.dispatchEvent(Object.assign(new Event('keydown', {cancelable: true}), {key, ctrlKey: true}));
+  assert.equal(press('v'), false);
+  assert.equal(press('c'), true);
+  const items = workspace.placedComponents.value;
+  items[0].bufferAllocations[0].capacity = 8;
+  target.document.activeElement = {closest: () => true};
+  assert.equal(press('v'), false);
+  target.document.activeElement = null;
+  assert.equal(press('v'), true);
+  assert.deepEqual(items.slice(3).map(item => item.index), [2, 4]);
+  assert.deepEqual([...workspace.selectedIds.value], items.slice(3).map(item => item.id));
+  assert.ok(items[3].x > 10);
+  near(items[4].x - items[3].x, 7);
+  assert.equal(items[3].bufferAllocations[0].capacity, 7);
+  items[3].bufferAllocations[0].capacity = 9;
+  press('v');
+  assert.equal(items[5].bufferAllocations[0].capacity, 7);
+  assert.equal(items[0].bufferAllocations[0].capacity, 8);
+  assert.equal(new Set(items.map(item => item.id)).size, 7);
+  assert.ok(items[5].x > items[4].x + 3);
+  press('z');
+  assert.equal(workspace.placedComponents.value.length, 5);
+  workspace.handleSelectComponents(['component-1']);
+  press('c');
+  press('v');
+  assert.equal(workspace.placedComponents.value.length, 6);
+  assert.equal(workspace.placedComponents.value[5].index, 6);
+});
+
+test('pasted stations fill subtype gaps and internal paths follow the copied endpoints', t => {
+  const items = [
+    {id: 'path', type: 'AGVpath', index: 1, fromId: 'a', toId: 'b', nodes: [{x: 0,y: 0}, {x: 6,y: 0}]},
+    {id: 'a', type: 'node', stationType: 'parking', name: '停车', index: 2, x: 0, y: 0},
+    {id: 'b', type: 'node', stationType: 'charging', name: '充电', index: 1, x: 6, y: 0},
+  ];
+  const c = createCanvas(items);
+  t.after(() => c.dispose());
+  const [path, a, b] = c.api.prepareCopies(structuredClone(items));
+  assert.deepEqual([a.index, b.index, path.index], [1, 2, 2]);
+  assert.deepEqual([path.fromId, path.toId], [a.id, b.id]);
+  assert.deepEqual([path.fromName, path.toName], ['停车1', '充电2']);
+  assert.deepEqual(path.nodes.map(p => p.x), [a.x, b.x]);
 });
 
 test('Ctrl+Z undoes the last canvas edit while leaving editable controls to handle their own undo', () => {
@@ -2577,6 +2910,94 @@ test('connection lines and canvas rings use the same unloading and loading point
   assert.deepEqual(squares, [squareAt(agvStart, '#dc2626'), squareAt(agvEnd, '#16a34a')]);
   source.conveyorPortsEnabled = true;
   assert.equal(canvas.api.findConnectionPort(route.start).component.id, 'from');
+});
+
+const sharedPorts = (id, x) => buffer({id, x, y: 0, conveyorPortsEnabled: true, agvPortsEnabled: true,
+  agvLoadPoint: {x: 0, y: 0}, agvUnloadPoint: {x: 0, y: 0}});
+
+test('shared ports draw nested split outlines, show a hint and separate when offsets change', t => {
+  const c = createCanvas([sharedPorts('a', 0)]);
+  t.after(() => c.dispose());
+  const [marker] = c.api.portMarkers.value;
+  assert.equal(c.api.portMarkers.value.length, 1);
+  const strokes = [];
+  const ctx = c.element.getContext('2d');
+  let side, square, circle;
+  ctx.rect = (x, y, w, h) => {
+    if (h === w * 2) side = x;
+    if (h === w) square = [x, y, w, h];
+  };
+  ctx.arc = (x, y, r) => { circle = [x - r, y - r, 2 * r, 2 * r]; };
+  ctx.stroke = () => strokes.push([side, ctx.strokeStyle]);
+  c.api.drawPortMarker(ctx, 0, 0, marker.agv, true);
+  c.api.drawPortMarker(ctx, 0, 0, marker.conveyor, false, false);
+  assert.deepEqual(square, [-4, -4, 8, 8]);
+  assert.deepEqual(circle, square);
+  assert.deepEqual(strokes, [[-6, '#16a34a'], [0, '#dc2626'], [-6, '#16a34a'], [0, '#dc2626']]);
+  c.api.handleMouseMove(c.pointer(1.5, 1.5));
+  assert.equal(c.api.portHint.value.agv.length, 2);
+  c.props.placedComponents[0].agvLoadPoint.x = .01;
+  assert.equal(c.api.portMarkers.value.length, 2);
+  c.props.placedComponents[0].agvLoadPointEnabled = false;
+  assert.equal(c.api.portMarkers.value.length, 1);
+  assert.equal(c.api.portMarkers.value[0].agv.length, 1);
+  c.props.placedComponents[0].agvPortsEnabled = false;
+  c.api.drawPortMarker(ctx, 0, 0, c.api.portMarkers.value[0].conveyor, false);
+  assert.deepEqual(circle, [-4, -4, 8, 8]);
+});
+
+test('shared AGV endpoints connect both ports with one click and survive copy and edits', async t => {
+  const c = createCanvas([sharedPorts('a', 0), sharedPorts('b', 8)]);
+  t.after(() => c.dispose());
+  c.props.activeControl = {type: 'AGVpath'};
+  await vue.nextTick();
+  for (const x of [1.5, 9.5]) await c.api.handleMouseDown(c.pointer(x, 1.5));
+  assert.equal(c.props.placedComponents.length, 3);
+  const path = c.props.placedComponents[2];
+  assert.deepEqual([path.fromPort, path.toPort], ['agv', 'agv']);
+  assert.equal(path.fromName, componentPorts.formatAgvEndpointLabel(c.props.placedComponents[0].name + '1', 'agv'));
+  const copies = c.api.prepareCopies(JSON.parse(JSON.stringify(c.props.placedComponents)));
+  assert.deepEqual([copies[2].fromPort, copies[2].toPort], ['agv', 'agv']);
+  const w = loadComponent('WorkspaceLayout', {getComponentLabel: item => item.name + item.index},
+    'placedComponents, handleUpdateComponentPosition, handleUpdateComponentProperties');
+  w.placedComponents.value = c.props.placedComponents;
+  w.handleUpdateComponentPosition({id: 'a', x: -3, y: 0});
+  near(path.nodes[0].x, -1.5);
+  const toggle = enabled => w.handleUpdateComponentProperties({id: 'b', portAvailability: {key: 'agvLoadPoint', enabled}});
+  toggle(false);
+  assert.equal(path.toPort, 'agvUnloadPoint');
+  toggle(true);
+  assert.equal(path.toPort, 'agv');
+  const offset = x => w.handleUpdateComponentProperties({id: 'a', portOffset: {key: 'agvLoadPoint', point: {x, y: 0}}});
+  offset(1);
+  assert.equal(path.fromPort, 'agvUnloadPoint');
+  near(path.nodes[0].x, -1.5);
+  offset(0);
+  assert.equal(path.fromPort, 'agv');
+});
+
+test('distinct AGV ports still connect independently', async t => {
+  const c = createCanvas([sharedPorts('a', 0), sharedPorts('b', 8)]);
+  t.after(() => c.dispose());
+  c.props.placedComponents[0].agvLoadPoint.x = 1;
+  c.props.placedComponents[1].agvUnloadPoint.x = 1;
+  c.props.activeControl = {type: 'AGVpath'};
+  await vue.nextTick();
+  for (const x of [1.5, 9.5]) await c.api.handleMouseDown(c.pointer(x, 1.5));
+  const path = c.props.placedComponents[2];
+  assert.deepEqual([path.fromPort, path.toPort], ['agvUnloadPoint', 'agvLoadPoint']);
+});
+
+test('shared conveyor start accepts reverse drawing and defaults to click order with two shared points', async t => {
+  for (const shared of [true, false]) {
+    const c = createCanvas([sharedPorts('a', 0), {...sharedPorts('b', 8), loadPointEnabled: shared}]);
+    t.after(() => c.dispose());
+    c.props.activeControl = {type: 'connectionLine'};
+    await vue.nextTick();
+    for (const x of [1.5, 9.5]) await c.api.handleMouseDown(c.pointer(x, 1.5));
+    const line = c.props.placedComponents[2];
+    assert.deepEqual([line.fromId, line.toId], shared ? ['a', 'b'] : ['b', 'a']);
+  }
 });
 
 test('a connection using offsets set at the centers keeps its length when resized around those centers', () => {
@@ -3372,5 +3793,123 @@ test('shape drawing and vertex dragging keep unsnapped pointer positions in both
     editor.grab(0, {pointerId: 1});
     editor.move(pointer);
     check();
+  }
+});
+
+test('part registry distinguishes producers from references and merges shared outputs', () => {
+  const items = [
+    {id:'input', type:'systemInput', inputRuleRows:[{partType:' Bolt ', name:'Bolt'}]},
+    {id:'assembly', type:'assemblyWorkstation', assemblyRows:[{partType:'Assembly1', components:[{partType:'Missing'}]}]},
+    {id:'split', type:'disassemblyWorkstation', disassemblyRows:[{partType:'Assembly1', outputs:[{partType:'Bolt', name:'Other'}, {partType:'Wheel'}]}]},
+  ];
+  const registry = registryApi.partRegistry(items);
+  assert.deepEqual(Array.from(registryApi.partOptions(items), p => p.partType), ['Bolt','Assembly1','Wheel']);
+  assert.equal(registry.get('Bolt').sources.length, 2);
+  assert.match(registry.get('Bolt').warning, /名称冲突/);
+  assert.match(registry.get('Missing').warning, /缺少生产来源/);
+  assert.equal(registry.get('Assembly1').references[0].label, 'split');
+  assert.equal(registryApi.partRegistry([]).size, 0);
+});
+
+test('workspaces allocate independent input numbers', () => {
+  const w = loadComponent('WorkspaceLayout', {}, 'placedComponents, handleComponentPlaced');
+  for (let i=0; i<2; i++) w.handleComponentPlaced({id:'input'+i, type:'systemInput', x:i*10, y:0, width:3, height:3});
+  const items = w.placedComponents.value;
+  assert.deepEqual(Array.from(items, item => item.inputRuleRows[0].partType), ['Part1','Part2']);
+});
+
+test('assembly and disassembly editors reserve numbers across stations and unsaved rows', () => {
+  const components = [
+    {id:'a', type:'assemblyWorkstation', assemblyRows:[{partType:'Assembly1',name:'Kit'}]},
+    {id:'d', type:'disassemblyWorkstation', disassemblyRows:[{partType:'Assembly1',outputs:[{partType:'Disassembly1'}]}]},
+  ];
+  for (const assembly of [true,false]) {
+    const name = assembly ? 'Assembly' : 'Disassembly';
+    const item = {id:'new', type:name.toLowerCase()+'Workstation'};
+    const factories = vm.runInNewContext(fs.readFileSync(path.resolve(__dirname,'../src/utils/'+name.toLowerCase()+'Table.js'),'utf8')
+      .replace(/^import .*;\r?$/gm,'').replace(/export /g,'')+'\n;({create'+name+'Row})');
+    const editor = loadComponent(name+'TableProperties', {...factories, assignType:registryApi.changePartType, defineProps:()=>({item,components})},
+      'addRow, addPart, current, rows, partTypes, choices, changePartType');
+    editor.addRow();
+    if (assembly) editor.addRow();
+    else {
+      assert.equal(editor.current.value.partType, '');
+      editor.changePartType(editor.current.value, 'Assembly1');
+      assert.equal(editor.current.value.name, 'Kit');
+      editor.addPart();
+      editor.addPart();
+    }
+    const rows = assembly ? editor.rows.value : editor.current.value.outputs;
+    assert.deepEqual(Array.from(rows, r => r.partType), [name+'2', name+'3']);
+    assert.ok(editor.partTypes.value.some(p => p.partType === name+'3'));
+    const available = () => Array.from(editor.choices.value.parts, p => p.partType);
+    assert.ok(!available().includes(editor.current.value.partType));
+    assert.ok(available().includes(name+'2'));
+    if (assembly) {
+      editor.addPart();
+      editor.changePartType(editor.current.value.components[0], 'Assembly1');
+    }
+    const listed = assembly ? 'Assembly1' : 'Disassembly2';
+    assert.ok(!editor.choices.value.main.some(p => p.partType === listed));
+    editor.changePartType(editor.current.value, ' Disassembly1 ');
+    assert.ok(!available().includes('Disassembly1'));
+    assert.ok(available().includes('Assembly1'));
+  }
+});
+
+test('editing the last source offers sync, keep references or cancel', () => {
+  const source = {type:'systemInput', inputRuleRows:[{partType:'A'}]};
+  const target = {type:'disassemblyWorkstation', disassemblyRows:[{partType:'A', name:'Old', outputs:[]}]};
+  const proposed = {...source, inputRuleRows:[{partType:'B',name:'New'}]};
+  const change = (...answers) => registryApi.checkPartChanges([source,target],source,proposed,()=>answers.shift());
+  assert.equal(change(false,false),false);
+  assert.equal(change(false,true),true);
+  assert.equal(target.disassemblyRows[0].partType,'A');
+  assert.equal(change(true),true);
+  assert.equal(target.disassemblyRows[0].partType,'B');
+  assert.equal(target.disassemblyRows[0].name,'New');
+});
+
+test('recipe editors render after adding, clearing and adding again or reopening', async () => {
+  // Exercise Vue's optimized branch patching. A valid current row alone does not guarantee a mounted editor.
+  const element = tag => ({tag, children: [], props: {}});
+  const renderer = vue.createRenderer({
+    createElement: element, createText: element, createComment: element,
+    setText() {}, setElementText(el, text) { el.text = text; el.children = []; },
+    patchProp(el, key, old, value) { el.props[key] = value; },
+    parentNode: el => el.parent,
+    nextSibling: el => el.parent.children[el.parent.children.indexOf(el) + 1],
+    insert(el, parent, anchor) {
+      el.parent = parent;
+      parent.children.splice(anchor ? parent.children.indexOf(anchor) : parent.children.length, 0, el);
+    },
+    remove(el) { el.parent.children.splice(el.parent.children.indexOf(el), 1); },
+  });
+  for (const kind of ['Assembly', 'Disassembly']) {
+    const name = kind + 'TableProperties';
+    const source = fs.readFileSync(path.resolve(__dirname, '../src/components/'+name+'.vue'), 'utf8');
+    const {code} = require('@vue/compiler-dom').compile(parse(source).descriptor.template.content, {prefixIdentifiers:true, cacheHandlers:true, hoistStatic:true});
+    const render = new Function('Vue', code)({...vue, vModelSelect:{}, vModelText:{}});
+    const item = {id:'station', type:kind.toLowerCase()+'Workstation'};
+    const bindings = {defineProps:()=>({item, components:[item]}), getComponentLabel:()=>kind,
+      ['create'+kind+'Row']:()=>({partType:'A', components:[], outputs:[]}),
+      ['copy'+kind+'Rows']:()=>[], ['get'+kind+'TableError']:()=>''};
+    const state = loadComponent(name, bindings,
+      'editing,open,rows,rowKeys,selected,selectedPart,current,addRow,removeRow,partTypes,error,save,addPart,removePart,movePart,choices');
+    const app = renderer.createApp({setup:()=>({...state, item, getComponentLabel:()=>kind}), render});
+    app.component('Dialog', {render(){return vue.h('section',[vue.renderSlot(this.$slots,'default')])}});
+    for (const field of ['PartTypeInput','AssemblyTimeField']) app.component(field,{render:()=>vue.h('input')});
+    const root = element('root');
+    const find = (cls, node=root) => node.props.class === cls ? node : node.children.map(child=>find(cls,child)).find(Boolean);
+    app.mount(root);
+    for (const action of [state.open,state.addRow,state.removeRow,state.addRow,state.addRow,state.removeRow,
+      ()=>{state.editing.value=false},state.open,state.addRow]) {
+      action();
+      await vue.nextTick();
+      if (!state.editing.value) continue;
+      assert.equal(!!find('details-grid'), !!state.current.value, name+' row '+state.rowKeys.value[state.selected.value]);
+      assert.equal(!!find('empty-state'), !state.current.value);
+    }
+    app.unmount();
   }
 });

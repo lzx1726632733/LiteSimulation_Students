@@ -28,10 +28,10 @@
                 <button type="button" @click="addRow">新增装配件</button>
                 <button type="button" :disabled="selected === null" @click="removeRow">删除装配件</button>
             </div>
-            <div v-if="current" :key="rowKeys[selected]" class="editor">
+            <div v-if="current" :key="'recipe-' + rowKeys[selected]" class="editor">
                 <div class="details-grid">
                     <div class="basic-fields">
-                        <label>装配件类型<input v-model="current.partType" aria-label="装配件类型"/></label>
+                        <label>装配件类型<PartTypeInput :model-value="current.partType" :options="choices.main" label="装配件类型" @update:model-value="changePartType(current, $event)"/></label>
                         <label class="color-field">颜色<input v-model="current.fillColor" type="color" aria-label="装配件颜色"/></label>
                         <label>装配件名称<input v-model="current.name" aria-label="装配件名称"/></label>
                         <label class="output-field">装配件个数<input v-model.number="current.outputQuantity" type="number" min="1" step="1" aria-label="组成的装配件个数" title="每次装配产出的装配件个数"/></label>
@@ -53,9 +53,9 @@
                         <table>
                             <thead><tr><th>工件类型</th><th>工件数量</th><th>工件名称</th></tr></thead>
                             <tbody><tr v-for="(part, index) in current.components" :key="index" :class="{selected: selectedPart === index}" @click="selectedPart = index" @focusin="selectedPart = index">
-                                <td><PartTypeInput :model-value="part.partType" :options="partTypes" :label="'第' + (index + 1) + '行工件类型'" @update:model-value="changePartType(part, $event)"/></td>
+                                <td><PartTypeInput :model-value="part.partType" :options="choices.parts" :label="'第' + (index + 1) + '行工件类型'" @update:model-value="changePartType(part, $event)"/></td>
                                 <td><input v-model.number="part.quantity" type="number" min="1" step="1" :aria-label="'第' + (index + 1) + '行工件数量'"/></td>
-                                <td><PartTypeInput v-model="part.name" :options="partNames" :label="'第' + (index + 1) + '行工件名称'"/></td>
+                                <td><PartTypeInput v-model="part.name" :options="choices.partNames" :label="'第' + (index + 1) + '行工件名称'"/></td>
                             </tr></tbody>
                         </table>
                     </div>
@@ -73,7 +73,7 @@ import Dialog from './Dialog.vue';
 import AssemblyTimeField from './AssemblyTimeField.vue';
 import PartTypeInput from './PartTypeInput.vue';
 import {getComponentLabel} from '../utils/componentLabel.js';
-import {getAssemblyPartTypes} from '../utils/assemblyBuffer.js';
+import {partOptions, recipeOptions, partRegistry, changePartType as assignType} from '../utils/partTypeRegistry.js';
 import {createAssemblyRow, copyAssemblyRows, getAssemblyTableError} from '../utils/assemblyTable.js';
 import {TIME_DISTRIBUTIONS} from '../utils/workstationProperties.js';
 const props = defineProps({item: {type: Object, required: true}, components: {type: Array, required: true}});
@@ -86,9 +86,11 @@ let nextKey = 0;
 const selected = ref(null);
 const selectedPart = ref(null);
 const current = computed(() => selected.value === null ? null : rows.value[selected.value]);
-const partTypes = computed(() => getAssemblyPartTypes(props.components));
-const inputParts = computed(() => props.components.filter(item => item.type === 'systemInput').flatMap(item => item.inputRuleRows ?? []));
-const partNames = computed(() => [...new Set(inputParts.value.map(part => part.name?.trim()).filter(Boolean))]);
+const model = computed(() => [...props.components.filter(item => item.id !== props.item.id),
+    {...props.item, assemblyRows: rows.value}]);
+const inputParts = computed(() => partOptions(props.components));
+const partTypes = computed(() => partOptions(model.value));
+const choices = computed(() => recipeOptions(partTypes.value, current.value));
 const error = computed(() => getAssemblyTableError(rows.value));
 function timeDescription(value) {
     if (!value) return '—';
@@ -109,7 +111,7 @@ function open() {
     editing.value = true;
 }
 function addRow() {
-    const row = createAssemblyRow(rows.value);
+    const row = createAssemblyRow([...partRegistry(model.value).values()]);
     rows.value.push(row); rowKeys.value.push(nextKey++); selected.value = rows.value.length - 1;
     selectedPart.value = null;
 }
@@ -141,11 +143,8 @@ function partName(type) {
     return inputParts.value.find(part => part.partType.trim() === type.trim() && part.name?.trim())?.name ?? '';
 }
 function changePartType(part, type) {
-    const previousName = partName(part.partType);
-    const matchingPart = inputParts.value.find(entry => entry.partType.trim() === type.trim());
-    part.partType = type;
-    if (matchingPart) part.name = partName(type);
-    else if (part.name === previousName) part.name = '';
+    const producer = part === current.value;
+    assignType(part, type, producer ? inputParts.value : partTypes.value, producer);
 }
 function save() {
     if (error.value) return;

@@ -23,6 +23,11 @@
                 @contextmenu="handleCanvasContextMenu"
                 @click="handleCanvasClick"
             ></canvas>
+            <div v-if="portHint" class="port-hint" role="tooltip"
+                 :style="portPopupStyle(portHint.point, 166, 56)">
+                <div v-if="portHint.conveyor.length === 2">传送带上下料共用点</div>
+                <div v-if="portHint.agv.length === 2">AGV 上下料共用点</div>
+            </div>
             <!--
                 pointercancel:	指针操作被系统中断时清理状态。
                 lostpointercapture:	画布失去指针捕获时清理状态，避免拖动状态残留。
@@ -61,7 +66,7 @@ import {insideOutline, shapeIconPosition} from '../utils/shapeGeometry.js';
 import {getShapeOutline} from '../utils/stations.js';
 import {ref, onMounted, onBeforeUnmount, nextTick, computed, watch} from "vue";
 import {getComponentLabel} from "../utils/componentLabel.js";
-import {alignBounds, alignPolygonEdges} from "../utils/alignment.js";
+import {alignBounds, alignPolygonEdges, findPortMidpoint} from "../utils/alignment.js";
 import {
     DEFAULT_STATION_SIZE,
     getStationType,
@@ -72,11 +77,11 @@ import {
     getComponentQuarterTurns,
     getComponentRotationDegrees
 } from "../utils/stations.js";
-import {areComponentPortsEnabled, formatAgvEndpointLabel, getAgvEndpointPosition,
+import {areComponentPortsEnabled, formatAgvEndpointLabel, getAgvEndpointPosition, resolveAgvPortKey,
     getComponentPorts, getComponentPortPosition} from "../utils/componentPorts.js";
 import {getConnectionGeometry, getConveyorWidth} from "../utils/connectionLine.js";
 import {encloseCanvasBounds} from '../utils/canvasGeometry.js';
-import {footprintsOverlap, getCollisionFootprint, resolveComponentDrag} from "../utils/componentCollision.js";
+import {footprintsOverlap, getCollisionFootprint, getContactNormals, resolveComponentDrag} from "../utils/componentCollision.js";
 import {
     buildPathGeometry,
     pointOnPathSegment,
@@ -111,6 +116,7 @@ const props = defineProps({
     },
     showGrid: {type: Boolean, default: true},
     showNames: {type: Boolean, default: true},
+    autoAlignment: {type: Boolean, default: true},
     showCoordinateSystem: {
         type: Boolean,
         default: true,
@@ -153,17 +159,14 @@ let componentIdCounter = 0;
 
 // 生成一个在当前 placedComponents 中确定唯一的 id。
 // 先把计数器推到已占用的最大编号之上，再自增，因此计数器被重置也不会撞车
-const createComponentId = () => {
-    const usedNumbers = props.placedComponents
-        .map((item) => /^component-(\d+)$/.exec(item.id ?? ""))
-        .filter(Boolean)
-        .map((matched) => Number(matched[1]));
-
-    const maxUsed = usedNumbers.length > 0 ? Math.max(...usedNumbers) : 0;
-    componentIdCounter = Math.max(componentIdCounter, maxUsed) + 1;
-
-    return `component-${componentIdCounter}`;
+const createComponentIds = (count, components = props.placedComponents) => {
+    for (const item of components) {
+        const match = /^component-(\d+)$/.exec(item.id);
+        if (match) componentIdCounter = Math.max(componentIdCounter, Number(match[1]));
+    }
+    return Array.from({length: count}, () => `component-${++componentIdCounter}`);
 };
+const createComponentId = () => createComponentIds(1)[0];
 
 // 模型以米保存；视图比例、原点与固定移动步长相互独立。
 const SNAP_STEP = 0.01; // 固定的移动或吸附步长是 0.01 米。它属于模型坐标，不会因为放大或缩小而改变。
@@ -237,6 +240,7 @@ const dragOriginY = ref(0);
 // 是否发生过实际移动（用于区分”点击选中”与”拖拽移动”，避免多余日志/更新）
 const dragMoved = ref(false);
 let dragOrigins = [];
+let dragContacts = null;
 
 let shiftClickId = null;
 let keepSelectionOnClick = false;
@@ -275,6 +279,42 @@ const connectionWaypoints = ref([]);
 const tempLineEnd = ref(null); // 临时连接线终点（鼠标位置）
 const CONNECTION_PORT_GRAB = 8;
 const PORT_MARKER_RADIUS = 4;
+const portHint = ref(null);
+
+// 只合并同一控件上实际坐标相同的料点，缩放不影响分组。
+const portMarkers = computed(() => props.placedComponents.flatMap(component => {
+    const markers = [];
+    for (const port of getComponentPorts(component)) {
+        if (!areComponentPortsEnabled(component, port.key)) continue;
+        const point = getComponentPortPosition(component, port.key);
+        let marker = markers.find(m => Math.hypot(m.point.x - point.x, m.point.y - point.y) < 1e-9);
+        if (!marker) {
+            marker = {component, point, conveyor: [], agv: []};
+            markers.push(marker);
+        }
+        marker[port.group].push(port);
+    }
+    return markers;
+}));
+
+// 使用与画布标记相同的世界坐标，共用点只参与一次吸附。
+const alignmentPorts = computed(() => {
+    const byId = new Map();
+    for (const {component, point} of portMarkers.value) {
+        if (!byId.has(component.id)) byId.set(component.id, []);
+        byId.get(component.id).push(point);
+    }
+    return byId;
+});
+
+function portPopupStyle(point, width, height) {
+    const x = toPx(point.x) + viewOffsetX.value;
+    const y = toScreenY(point.y) + viewOffsetY.value;
+    return {
+        left: Math.max(0, x + 16 + width <= canvasWidth.value ? x + 16 : x - width - 16) + 'px',
+        top: Math.max(0, Math.min(y - 12, canvasHeight.value - height)) + 'px',
+    };
+}
 const CONNECTION_HANDLE_SIZE = 8;
 
 // AGV 路径模式状态
@@ -336,6 +376,7 @@ const shouldShowCustomCursor = computed(() => {
 watch(
     () => props.activeControl,
     (newControl, oldControl) => {
+        portHint.value = null;
         showCursor.value = false;
         alignmentGuides.value = [];
         hoveredObstacleAxis.value = null;
@@ -758,7 +799,32 @@ function drawCustomShape(ctx, item) {
     ctx.restore();
 }
 
-// 绘制已放置的控件
+function drawPortMarker(ctx, x, y, ports, square, fill = true) {
+    // 圆半径与方框半边长始终一致，共用中心时四边相切。
+    const radius = PORT_MARKER_RADIUS;
+    const outline = () => {
+        ctx.beginPath();
+        if (square) ctx.rect(x - radius, y - radius, radius * 2, radius * 2);
+        else ctx.arc(x, y, radius, 0, 2 * Math.PI);
+    };
+    outline();
+    if (fill) ctx.fill();
+    // 同组端口按上料、下料排列，分别绘制左、右半边。
+    ports.forEach((port, i) => {
+        if (ports.length === 2) {
+            const half = radius + 2;
+            ctx.save();
+            ctx.beginPath();
+            ctx.rect(i ? x : x - half, y - half, half, half * 2);
+            ctx.clip();
+            outline();
+        }
+        ctx.strokeStyle = port.color;
+        ctx.stroke();
+        if (ports.length === 2) ctx.restore();
+    });
+}
+
 // 先画控件，再画连接线，保证连接线显示在矩形区域之上
 const drawPlacedComponents = (ctx) => {
     // 标签包围盒每帧重算，避免控件删除/移动后留下过期的命中区域
@@ -788,18 +854,11 @@ const drawPlacedComponents = (ctx) => {
     ctx.save();
     ctx.lineWidth = 2;
     ctx.fillStyle = "#ffffff";
-    for (const component of props.placedComponents) {
-        for (const {key, color, group} of getComponentPorts(component)) {
-            if (!areComponentPortsEnabled(component, key)) continue;
-            const point = getComponentPortPosition(component, key);
-            const x = toPx(point.x), y = toScreenY(point.y);
-            ctx.beginPath();
-            if (group === 'conveyor') ctx.arc(x, y, PORT_MARKER_RADIUS, 0, Math.PI * 2);
-            else ctx.rect(x - PORT_MARKER_RADIUS, y - PORT_MARKER_RADIUS, PORT_MARKER_RADIUS * 2, PORT_MARKER_RADIUS * 2);
-            ctx.fill();
-            ctx.strokeStyle = color;
-            ctx.stroke();
-        }
+    for (const {point, conveyor, agv} of portMarkers.value) {
+        const x = toPx(point.x), y = toScreenY(point.y);
+        ctx.lineWidth = conveyor.length && agv.length ? 1 : 2;
+        if (agv.length) drawPortMarker(ctx, x, y, agv, true);
+        if (conveyor.length) drawPortMarker(ctx, x, y, conveyor, false, !agv.length);
     }
     ctx.restore();
 };
@@ -1197,23 +1256,13 @@ const snapCanvasPoint = (point) => ({x: snapToStep(point.x), y: snapToStep(point
 // 对齐按屏幕距离判断，避免缩放后吸附范围过大或难以触发。
 const alignToComponents = (raw, fallback, excludedIds, event, lockedAxis = null, moving = []) => {
     alignmentGuides.value = [];
-    if (event.altKey) return fallback;
+    if (props.autoAlignment === false || event.altKey) return fallback;
     const margin = ALIGNMENT_THRESHOLD_PX / ppm.value;
-    const obstacles = props.placedComponents.filter(item => !excludedIds.has(item.id))
-        .map(getCollisionFootprint).filter(Boolean);
-    const edgeSnap = alignPolygonEdges(moving, obstacles, margin, lockedAxis, shift =>
-        moving.every(shape => !obstacles.some(obstacle => footprintsOverlap(
-            {...shape, x: shape.x + shift.x, y: shape.y + shift.y}, obstacle))));
-    if (edgeSnap) {
-        alignmentGuides.value = edgeSnap.guides;
-        return {...raw, x: (lockedAxis === 'x' ? fallback.x : raw.x) + edgeSnap.x,
-            y: (lockedAxis === 'y' ? fallback.y : raw.y) + edgeSnap.y};
-    }
     const viewportWidth = canvasWidth.value / ppm.value;
     const viewportHeight = canvasHeight.value / ppm.value;
     const targets = props.placedComponents
         .filter((item) => isMovableComponent(item) && !excludedIds.has(item.id))
-        .map((item) => ({id: item.id, ...getComponentFootprint(item)}))
+        .map((item) => ({id: item.id, ...getComponentFootprint(item), ports: alignmentPorts.value.get(item.id)}))
         .filter((item) =>
             Number.isFinite(item.x) && Number.isFinite(item.y) &&
             item.x + (item.width ?? 0) >= viewOrigin.value.x - margin &&
@@ -1221,11 +1270,41 @@ const alignToComponents = (raw, fallback, excludedIds, event, lockedAxis = null,
             item.y + (item.height ?? 0) >= viewOrigin.value.y - canvasHeight.value / ppm.value - margin &&
             item.y <= viewOrigin.value.y + margin
         );
+    // 中点同时确定两个坐标，优先于分别吸附到两条辅助线。
+    if (raw.stationCenter) {
+        const center = raw.stationCenter;
+        const match = findPortMidpoint(center, targets, margin, lockedAxis);
+        if (match) {
+            alignmentGuides.value = [{axis: 'edge', kind: 'midpoint', ...match}];
+            return {
+                x: lockedAxis === 'x' ? fallback.x : match.midpoint.x + (raw.x - center.x),
+                y: lockedAxis === 'y' ? fallback.y : match.midpoint.y + (raw.y - center.y),
+            };
+        }
+    }
+    if (moving.length) {
+        const obstacles = props.placedComponents.filter(item => !excludedIds.has(item.id))
+            .map(getCollisionFootprint).filter(Boolean);
+        const edgeSnap = alignPolygonEdges(moving, obstacles, margin, lockedAxis, shift =>
+            moving.every(shape => !obstacles.some(obstacle => footprintsOverlap(
+                {...shape, x: shape.x + shift.x, y: shape.y + shift.y}, obstacle))));
+        if (edgeSnap) {
+            alignmentGuides.value = edgeSnap.guides;
+            return {...raw, x: (lockedAxis === 'x' ? fallback.x : raw.x) + edgeSnap.x,
+                y: (lockedAxis === 'y' ? fallback.y : raw.y) + edgeSnap.y};
+        }
+    }
+    // 路径节点原本仅按网格放置，新增料点吸附，不引入其他矩形对齐。
+    if (!moving.length && raw.width === 0 && raw.height === 0) {
+        const result = alignBounds(raw, fallback, targets.filter(t => t.ports).map(t => ({...t, portsOnly: true})), margin);
+        alignmentGuides.value = result.guides;
+        return result;
+    }
     targets.push(
         {
             id: "axis-x",
             axes: ["y"],
-            anchorKinds: ["edge", "center"],
+            anchorKinds: ["edge", "center", "port"],
             x: viewOrigin.value.x,
             y: 0,
             width: viewportWidth,
@@ -1234,7 +1313,7 @@ const alignToComponents = (raw, fallback, excludedIds, event, lockedAxis = null,
         {
             id: "axis-y",
             axes: ["x"],
-            anchorKinds: ["edge", "center"],
+            anchorKinds: ["edge", "center", "port"],
             x: 0,
             y: viewOrigin.value.y - viewportHeight,
             width: 0,
@@ -1255,12 +1334,11 @@ const getPlacementAnchor = (position, event) => {
 
     const type = props.activeControl?.type;
     if (type === 'node' && getStationType(props.activeControl).value === 'junction') {
-        alignmentGuides.value = [];
-        const point = {x: snapToStep(position.x), y: snapToStep(position.y)};
-        return point;
+        return alignToComponents({...position, width: 0, height: 0, stationCenter: position}, snapCanvasPoint(position), new Set(), event);
     }
     const size = DEFAULT_COMPONENT_SIZES[type] ?? DEFAULT_STATION_SIZE;
     const raw = {x: position.x - size.width / 2, y: position.y - size.height / 2, ...size};
+    if (type === 'node') raw.stationCenter = position;
     const fallback = {
         ...size, x: snapToStep(position.x) - size.width / 2, y: snapToStep(position.y) - size.height / 2,
     };
@@ -1278,7 +1356,9 @@ const getPlacementAnchor = (position, event) => {
         alignmentGuides.value = [];
         return null;
     }
-    alignmentGuides.value = alignmentGuides.value.filter(guide => placement[guide.axis] === aligned[guide.axis]);
+    alignmentGuides.value = alignmentGuides.value.filter(guide => guide.axis === 'edge'
+        ? placement.x === aligned.x && placement.y === aligned.y
+        : placement[guide.axis] === aligned[guide.axis]);
     return {x: placement.x + size.width / 2, y: placement.y + size.height / 2};
 };
 
@@ -1294,6 +1374,11 @@ const drawAlignmentGuides = (ctx) => {
         if (guide.axis === 'edge') {
             ctx.moveTo(toPx(guide.fromPoint.x), toScreenY(guide.fromPoint.y));
             ctx.lineTo(toPx(guide.toPoint.x), toScreenY(guide.toPoint.y));
+            if (guide.kind === 'midpoint') {
+                const x = toPx(guide.midpoint.x), y = toScreenY(guide.midpoint.y);
+                ctx.moveTo(x + 8, y);
+                ctx.arc(x, y, 8, 0, Math.PI * 2);
+            }
         } else if (guide.axis === "x") {
             ctx.moveTo(toPx(guide.value), toScreenY(guide.from - margin));
             ctx.lineTo(toPx(guide.value), toScreenY(guide.to + margin));
@@ -1308,9 +1393,9 @@ const drawAlignmentGuides = (ctx) => {
 
 // 为指定类型计算下一个可用的序号（填补空缺）
 // 取当前已放置的同类型控件占用序号中，最小的未被使用的正整数
-const getNextIndexForType = (type) => {
+const getNextIndexForType = (type, components = props.placedComponents) => {
     const usedIndexes = new Set(
-        props.placedComponents
+        components
             .filter((component) => component.type === type)
             .map((component) => component.index),
     );
@@ -1320,6 +1405,51 @@ const getNextIndexForType = (type) => {
         index += 1;
     }
     return index;
+};
+
+// 整组选区向右平移，按占地从左到右寻找能容纳整组的空位。点站也参与避让。
+const getPasteOffset = (items, components) => {
+    const bounds = items.filter(isMovableComponent).map(getComponentFootprint);
+    const left = Math.min(...bounds.map(b => b.x));
+    const right = Math.max(...bounds.map(b => b.x + b.width));
+    const bottom = Math.min(...bounds.map(b => b.y));
+    const top = Math.max(...bounds.map(b => b.y + b.height));
+    const obstacles = components.filter(isMovableComponent).map(getComponentFootprint)
+        .filter(b => b.y <= top && b.y + b.height >= bottom)
+        .sort((a, b) => a.x - b.x);
+    const gap = 1;
+    let offset = right - left + gap;
+    for (const obstacle of obstacles) {
+        if (obstacle.x > right + offset) break;
+        offset = Math.max(offset, obstacle.x + obstacle.width + gap - left);
+    }
+    return offset;
+};
+
+const prepareCopies = (items, components = props.placedComponents) => {
+    const offset = getPasteOffset(items, components);
+    const copies = new Map(items.map(item => [item.id, item]));
+    const ids = createComponentIds(items.length, components);
+    const occupied = [...components];
+    items.forEach((item, i) => {
+        item.id = ids[i];
+        item.index = item.type === "node"
+            ? getNextStationIndex(occupied, getStationType(item).value)
+            : getNextIndexForType(item.type, occupied);
+        occupied.push(item);
+        if (isMovableComponent(item)) item.x += offset;
+    });
+    // 端点可能排在连线之后，等全部编号确定再重建引用。
+    for (const line of items.filter(item => !isMovableComponent(item))) {
+        const from = copies.get(line.fromId);
+        const to = copies.get(line.toId);
+        line.fromId = from.id;
+        line.toId = to.id;
+        line.fromName = formatAgvEndpointLabel(getComponentLabel(from), line.fromPort);
+        line.toName = formatAgvEndpointLabel(getComponentLabel(to), line.toPort);
+        for (const point of line.nodes ?? line.waypoints ?? []) point.x += offset;
+    }
+    return items;
 };
 
 // 命中测试：返回鼠标坐标下最上层的控件（后放置的优先），无则返回 null
@@ -1795,40 +1925,38 @@ const handleCanvasContextMenu = (event) => {
     if (connectionLineMode.value || agvPathMode.value) event.preventDefault();
 };
 
-const findConnectionPort = (position) => {
-    const first = firstPort.value;
-    const keys = first ? [first.key === 'loadPoint' ? 'unloadPoint' : 'loadPoint'] : ['unloadPoint', 'loadPoint'];
+function nearestPortMarker(position, matches) {
     let nearest = null;
-    let closest = toMeters(CONNECTION_PORT_GRAB);
-    for (const component of [...props.placedComponents].reverse()) {
-        if (component.id === first?.component.id) continue;
-        for (const key of keys) {
-            if (!areComponentPortsEnabled(component, key)) continue;
-            const point = getComponentPortPosition(component, key);
-            if (!point) continue;
-            const distance = Math.hypot(position.x - point.x, position.y - point.y);
-            if (distance > closest || (nearest && distance === closest)) continue;
+    let closest = Infinity;
+    for (const marker of portMarkers.value) {
+        if (!matches(marker)) continue;
+        const dx = Math.abs(position.x - marker.point.x) * ppm.value;
+        const dy = Math.abs(position.y - marker.point.y) * ppm.value;
+        const distance = Math.hypot(dx, dy);
+        if (distance > CONNECTION_PORT_GRAB) continue;
+        if (distance <= closest) {
+            nearest = marker;
             closest = distance;
-            nearest = {component, key, point};
         }
     }
     return nearest;
+}
+
+const findConnectionPort = (position) => {
+    const first = firstPort.value;
+    const required = !first || first.shared ? null : first.key === 'loadPoint' ? 'unloadPoint' : 'loadPoint';
+    const marker = nearestPortMarker(position, m => m.component.id !== first?.component.id &&
+        m.conveyor.some(port => !required || port.key === required));
+    if (!marker) return null;
+    const {component, point, conveyor} = marker;
+    const shared = conveyor.length === 2;
+    const key = required ?? (shared ? (first ? 'loadPoint' : 'unloadPoint') : conveyor[0].key);
+    return {component, key, point, shared};
 };
 
 function findAgvEndpoint(position) {
-    let nearest = null;
-    let closest = toMeters(CONNECTION_PORT_GRAB);
-    for (const component of props.placedComponents) {
-        for (const {key, group} of getComponentPorts(component)) {
-            if (group !== 'agv' || !areComponentPortsEnabled(component, key)) continue;
-            const point = getAgvEndpointPosition(component, key);
-            const distance = Math.hypot(position.x - point.x, position.y - point.y);
-            if (distance > closest || (nearest && distance === closest)) continue;
-            closest = distance;
-            nearest = {component, portKey: key, point};
-        }
-    }
-    if (nearest) return nearest;
+    const marker = nearestPortMarker(position, m => m.agv.length);
+    if (marker) return {component: marker.component, point: marker.point, portKey: marker.agv.length === 2 ? 'agv' : marker.agv[0].key};
     const station = hitTestComponent(position.x, position.y);
     if (station?.type !== 'node') return null;
     return {component: station, portKey: null, point: getAgvEndpointPosition(station)};
@@ -1858,7 +1986,7 @@ const placeConnectionPoint = (position) => {
         return;
     }
     // 两端均可作为落笔端，模型中的运输方向统一为下料点到上料点。
-    const forward = first.key === 'unloadPoint';
+    const forward = port.key === 'loadPoint';
     const from = forward ? first.component : port.component;
     const to = forward ? port.component : first.component;
     const waypoints = [...connectionWaypoints.value];
@@ -1878,8 +2006,24 @@ const placeConnectionPoint = (position) => {
     drawGrid();
 };
 
+function placeAgvEndpoint(endpoint) {
+    const start = agvStartEndpoint.value;
+    if (!start) {
+        agvStartEndpoint.value = endpoint;
+        agvPathPoints.value = [endpoint.point];
+        emit("add-log", `AGV 路径：已选择起点 ${formatAgvEndpointLabel(getComponentLabel(endpoint.component), endpoint.portKey)}`);
+        drawGrid();
+    } else if (agvPathPoints.value.length === 1 &&
+        Math.hypot(start.point.x - endpoint.point.x, start.point.y - endpoint.point.y) < 1e-9) {
+        emit("add-log", "AGV 路径：起点和终点相同，请添加拐点或选择另一端");
+    } else {
+        createAGVPath(endpoint);
+    }
+}
+
 // 鼠标事件处理
 const handleMouseDown = async (e) => {
+    portHint.value = null;
     clickStart = e.button === 0 && !editingId.value
         ? {target: getClickTarget(e), x: e.clientX, y: e.clientY} : null;
     if (!clickStart?.target) previousCanvasClick = null;
@@ -1916,28 +2060,12 @@ const handleMouseDown = async (e) => {
         const pos = getCanvasMousePosition(e);
 
         const endpoint = findAgvEndpoint(pos);
-        const start = agvStartEndpoint.value;
-
-        if (!start) {
-            if (!endpoint) {
-                emit("add-log", "AGV 路径：请点击站点或已启用的 AGV 上下料点");
-                return;
-            }
-
-            agvStartEndpoint.value = endpoint;
-            agvPathPoints.value = [endpoint.point];
-            emit("add-log", `AGV 路径：已选择起点 ${formatAgvEndpointLabel(getComponentLabel(endpoint.component), endpoint.portKey)}`);
-            drawGrid();
+        if (endpoint) {
+            placeAgvEndpoint(endpoint);
             return;
         }
-
-        if (endpoint) {
-            if (endpoint.component.id === start.component.id && endpoint.portKey === start.portKey &&
-                agvPathPoints.value.length === 1) {
-                emit("add-log", "AGV 路径：起点和终点相同，请添加拐点或选择另一端");
-                return;
-            }
-            createAGVPath(endpoint);
+        if (!agvStartEndpoint.value) {
+            emit("add-log", "AGV 路径：请点击站点或已启用的 AGV 上下料点");
             return;
         }
 
@@ -2043,6 +2171,7 @@ const handleMouseDown = async (e) => {
                     type: item.type,
                     x: item.x,
                     y: item.y,
+                    ports: alignmentPorts.value.get(item.id) ?? [],
                     bounds: getCollisionFootprint(item) ?? getComponentFootprint(item)
                 }));
             emit("canvas-drag-start");
@@ -2090,6 +2219,7 @@ const handleMouseDown = async (e) => {
             width: DEFAULT_STATION_SIZE.width,
             height: DEFAULT_STATION_SIZE.height,
             stationType: station.value,
+            ...(station.value === 'elevator' && {liftTime: 0}),
         });
 
         // 输出日志
@@ -2175,6 +2305,7 @@ const handleMouseMove = (e) => {
         return;
     }
     const pos = getCanvasMousePosition(e);
+    portHint.value = e.buttons ? null : nearestPortMarker(pos, m => m.agv.length === 2 || m.conveyor.length === 2);
     if (selectionBox.value) {
         updateSelectionBox(pos);
         return;
@@ -2273,34 +2404,53 @@ const handleMouseMove = (e) => {
             }
         }
 
-        // 对整组外接矩形吸附，所有成员始终使用同一位移。
+        // 按拖动开始时的料点坐标计算候选位置，避免连续移动时重复累加位移。
+        const ports = dragOrigins.flatMap(origin => origin.ports.map(point => ({
+            x: point.x + rawX - dragOriginX.value,
+            y: point.y + rawY - dragOriginY.value,
+        })));
         const {x: minX, y: minY, width, height} = encloseCanvasBounds(dragOrigins.map(item => item.bounds));
         const movingIds = new Set(dragOrigins.map(item => item.id));
+        const stationCenter = dragOrigins.length === 1 && draggedComponent.type === 'node'
+            ? {x: lockedAxis === 'x' ? newX : rawX, y: lockedAxis === 'y' ? newY : rawY}
+            : null;
         const aligned = alignToComponents(
-            {width, height, x: minX + rawX - dragOriginX.value, y: minY + rawY - dragOriginY.value},
+            {width, height, ports, stationCenter, x: minX + rawX - dragOriginX.value, y: minY + rawY - dragOriginY.value},
             {width, height, x: minX + newX - dragOriginX.value, y: minY + newY - dragOriginY.value},
             movingIds, e, lockedAxis,
             dragOrigins.map(({bounds}) => ({...bounds,
                 x: bounds.x + (lockedAxis === 'x' ? newX : rawX) - dragOriginX.value,
                 y: bounds.y + (lockedAxis === 'y' ? newY : rawY) - dragOriginY.value})),
         );
-        const offset = {x: aligned.x - minX, y: aligned.y - minY};
+        const snapped = {x: aligned.x - minX, y: aligned.y - minY};
+        const offset = {...snapped};
+        const obstacles = props.placedComponents.filter(item => !movingIds.has(item.id)).map(getCollisionFootprint).filter(Boolean);
+        dragContacts ??= getContactNormals(dragOrigins.map(item => item.bounds), obstacles);
+        // 贴边起拖时允许立即拉开。离开吸附范围后，往回拖仍可正常贴合。
+        const requested = {x: newX - dragOriginX.value, y: newY - dragOriginY.value};
+        dragContacts = dragContacts.filter(normal => {
+            const gap = normal.x * requested.x + normal.y * requested.y;
+            if (gap * ppm.value > ALIGNMENT_THRESHOLD_PX + 1e-8) return false;
+            if (gap > 1e-8 && normal.x * offset.x + normal.y * offset.y < gap - 1e-8) {
+                if (Math.abs(normal.x) > 1e-8) offset.x = requested.x;
+                if (Math.abs(normal.y) > 1e-8) offset.y = requested.y;
+            }
+            return true;
+        });
         const from = {x: draggedComponent.x - dragOriginX.value, y: draggedComponent.y - dragOriginY.value};
         const moving = dragOrigins.map(({bounds}) => ({...bounds, x: bounds.x + from.x, y: bounds.y + from.y}));
-        const obstacles = props.placedComponents.filter(item => !movingIds.has(item.id)).map(getCollisionFootprint).filter(Boolean);
         let traveled = resolveComponentDrag(moving, obstacles, {x: offset.x - from.x, y: offset.y - from.y}, {lockedAxis});
         if (alignmentGuides.value.length && Math.hypot(
             traveled.x - (offset.x - from.x), traveled.y - (offset.y - from.y)) > 1e-8) {
             // 吸附目标被阻挡时，退回鼠标的网格位移，避免吸附持续把控件压向障碍物。
-            const unsnapped = {x: newX - dragOriginX.value, y: newY - dragOriginY.value};
             traveled = resolveComponentDrag(moving, obstacles,
-                {x: unsnapped.x - from.x, y: unsnapped.y - from.y}, {lockedAxis});
+                {x: requested.x - from.x, y: requested.y - from.y}, {lockedAxis});
             alignmentGuides.value = [];
         }
         const allowed = {x: from.x + traveled.x, y: from.y + traveled.y};
         alignmentGuides.value = alignmentGuides.value.filter(guide => guide.axis === 'edge'
-            ? Math.hypot(offset.x - allowed.x, offset.y - allowed.y) < 1e-8
-            : Math.abs(offset[guide.axis] - allowed[guide.axis]) < 1e-8);
+            ? Math.hypot(snapped.x - allowed.x, snapped.y - allowed.y) < 1e-8
+            : Math.abs(snapped[guide.axis] - allowed[guide.axis]) < 1e-8);
         newX = Number((dragOriginX.value + allowed.x).toFixed(10));
         newY = Number((dragOriginY.value + allowed.y).toFixed(10));
 
@@ -2358,6 +2508,7 @@ const endDrag = () => {
     dragId.value = null;
     dragMoved.value = false;
     dragOrigins = [];
+    dragContacts = null;
     shiftClickId = null;
     keepSelectionOnClick = false;
 };
@@ -2421,6 +2572,7 @@ const handlePointerCancel = () => {
 };
 
 const handleMouseLeave = () => {
+    portHint.value = null;
     alignmentGuides.value = [];
     hoveredObstacleAxis.value = null;
     // 鼠标离开画布时隐藏自定义光标
@@ -2449,6 +2601,7 @@ const handleMouseEnter = () => {
 
 // 缩放只改变视图，鼠标下面的世界坐标保持不变。
 const handleWheel = (e) => {
+    portHint.value = null;
     if (panning.value || selectionBox.value || dragging.value || draggingCorner.value || obstacleResize.value) return;
     const rect = canvas.value.getBoundingClientRect();
     const mx = e.clientX - rect.left;
@@ -2475,7 +2628,7 @@ const centerOrigin = () => {
 };
 
 // 按指定对象的真实范围适配视图，全局恢复和模型树定位共用。
-const fitComponentsInView = (components, {maxScale = 100, minExtent = 3} = {}) => {
+const fitComponentsInView = (components, {maxScale = 100, minExtent = 3, onlyIfOutside = false} = {}) => {
     const points = [];
     let labelPadding = 48;
     const ctx = canvas.value?.getContext("2d");
@@ -2506,6 +2659,8 @@ const fitComponentsInView = (components, {maxScale = 100, minExtent = 3} = {}) =
     const maxX = Math.max(...validPoints.map((p) => p.x));
     const minY = Math.min(...validPoints.map((p) => p.y));
     const maxY = Math.max(...validPoints.map((p) => p.y));
+    if (onlyIfOutside && minX >= viewOrigin.value.x && maxX <= viewOrigin.value.x + canvasWidth.value / ppm.value &&
+        maxY <= viewOrigin.value.y && minY >= viewOrigin.value.y - canvasHeight.value / ppm.value) return false;
     const padX = Math.min(labelPadding, canvasWidth.value / 4);
     const padY = Math.min(64, canvasHeight.value / 4);
     ppm.value = Math.min(maxScale,
@@ -2541,11 +2696,20 @@ const focusComponent = (id) => {
     drawGrid();
 };
 
-defineExpose({resetZoom, focusComponent, undoDraftPoint, finishCanvasDrag});
+const revealCopies = (items) => {
+    if (fitComponentsInView(items, {maxScale: ppm.value, onlyIfOutside: true})) drawGrid();
+};
 
-watch(() => [props.showCoordinateSystem, props.showGrid, props.showNames], () => {
+defineExpose({resetZoom, focusComponent, undoDraftPoint, finishCanvasDrag, prepareCopies, revealCopies});
+
+watch(() => [props.showCoordinateSystem, props.showGrid, props.showNames, props.autoAlignment], () => {
+    if (props.autoAlignment === false) alignmentGuides.value = [];
     if (props.showNames === false) editingId.value = null;
     drawGrid();
+});
+
+watch([portMarkers, () => props.active], () => {
+    portHint.value = null;
 });
 
 // 已放置控件或选中项变化时（含模型树的删除、选中），重绘画布
@@ -2566,10 +2730,12 @@ watch(
         const start = agvStartEndpoint.value;
         if (start) {
             const component = props.placedComponents.find(item => item.id === start.component.id);
+            start.portKey = resolveAgvPortKey(component, start.portKey, start.point);
             const point = getAgvEndpointPosition(component, start.portKey);
             if (!point || (start.portKey && !areComponentPortsEnabled(component, start.portKey))) clearAGVPathDraft();
             else {
                 start.component = component;
+                start.point = point;
                 agvPathPoints.value[0] = point;
             }
         }
@@ -2687,6 +2853,19 @@ canvas {
     inset: 0;
     outline: none;
     touch-action: none;
+}
+
+.port-hint {
+    position: absolute;
+    z-index: 5;
+    border-radius: 6px;
+    box-shadow: 0 3px 12px #0f172a26;
+    font: 12px/20px "Microsoft YaHei", sans-serif;
+    white-space: nowrap;
+    pointer-events: none;
+    padding: 5px 10px;
+    color: white;
+    background: #253349;
 }
 
 /* 名称标签改名输入框：覆盖在标签原位，字体与画布绘制保持一致 */

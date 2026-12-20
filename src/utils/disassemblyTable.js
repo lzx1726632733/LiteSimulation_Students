@@ -1,9 +1,7 @@
 import {isValidTimeDistribution} from './workstationProperties.js';
 
-export function createDisassemblyRow(rows) {
-    let index = 1;
-    while (rows.some(row => row.partType.trim() === `Disassembly${index}`)) index++;
-    return {partType: `Disassembly${index}`, name: '', fillColor: '#3b82f6', inputQuantity: 1,
+export function createDisassemblyRow() {
+    return {partType: '', name: '', fillColor: '#3b82f6', inputQuantity: 1,
         disassemblyTime: {distribution: 'constant', parameters: [60]},
         setupTime: {distribution: 'constant', parameters: [0]}, outputs: []};
 }
@@ -25,6 +23,7 @@ export function getDisassemblyTableError(rows) {
         const parts = new Set();
         for (const part of row.outputs) {
             if (!part || typeof part.partType !== 'string' || !part.partType.trim()) return prefix + '请填写拆出工件类型。';
+            if (part.partType.trim() === row.partType.trim()) return prefix + '拆出工件类型不能与输入工件类型相同。';
             if (part.name != null && typeof part.name !== 'string') return prefix + '拆出工件名称无效。';
             if (parts.has(part.partType.trim())) return prefix + '拆出工件类型重复，请合并数量。';
             parts.add(part.partType.trim());
@@ -38,5 +37,5 @@ export function copyDisassemblyRows(rows) {
     return rows.map(row => ({partType: row.partType.trim(), name: row.name, fillColor: row.fillColor, inputQuantity: row.inputQuantity ?? 1,
         disassemblyTime: {distribution: row.disassemblyTime.distribution, parameters: [...row.disassemblyTime.parameters]},
         setupTime: {distribution: row.setupTime.distribution, parameters: [...row.setupTime.parameters]},
-        outputs: row.outputs.map(part => ({partType: part.partType.trim(), name: part.name ?? '', quantity: part.quantity}))}));
+        outputs: row.outputs.map(part => ({partType: part.partType.trim(), name: part.name ?? '', quantity: part.quantity, fillColor: part.fillColor, partIcon: part.partIcon, partSize: part.partSize}))}));
 }

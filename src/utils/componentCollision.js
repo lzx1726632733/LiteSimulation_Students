@@ -129,7 +129,35 @@ export function hasComponentCollision(components, proposed) {
     return false;
 }
 
+// 记录起拖时相贴边的外法线。斜边按实际轮廓判断，不能只比较外接矩形。
+export function getContactNormals(moving, obstacles) {
+    const normals = [];
+    for (const shape of moving) for (const wall of obstacles) {
+        if (shape.radius || wall.radius || !shape.width || !shape.height ||
+            overlapSize(shape, wall, 'x', 'width') < -EPSILON ||
+            overlapSize(shape, wall, 'y', 'height') < -EPSILON) continue;
+        for (const a of pieces(shape)) for (const b of pieces(wall)) {
+            const contacts = [];
+            for (const axis of polygonAxes(a, b)) {
+                const [min, max] = project(a, axis);
+                const [lo, hi] = project(b, axis);
+                if (max < lo - EPSILON || min > hi + EPSILON) {
+                    contacts.length = 0;
+                    break;
+                }
+                if (Math.abs(min - hi) <= EPSILON) contacts.push(axis);
+                if (Math.abs(max - lo) <= EPSILON) contacts.push({x: -axis.x, y: -axis.y});
+            }
+            normals.push(...contacts);
+        }
+    }
+    return normals;
+}
+
 function crossingTimes(start, end, wallStart, wallEnd, distance) {
+    // 与占地判断使用同一容差，避免小数舍入把背离接触面的移动判为碰撞。
+    if ((end <= wallStart + EPSILON && distance <= 0) ||
+        (start >= wallEnd - EPSILON && distance >= 0)) return null;
     if (Math.abs(distance) <= EPSILON) return end > wallStart + EPSILON && start < wallEnd - EPSILON ? [-Infinity, Infinity] : null;
     const first = (wallStart - end) / distance;
     const second = (wallEnd - start) / distance;

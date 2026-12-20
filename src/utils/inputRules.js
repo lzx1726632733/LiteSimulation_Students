@@ -31,7 +31,10 @@ export function getInputRuleProbabilities(rows) {
 // 只保存配置字段，概率根据当前权重实时计算。
 export function copyInputRule(row, index = 0) {
     const defaults = createInputRule(index);
-    return Object.fromEntries(Object.entries(defaults).map(([field, fallback]) => [field, row[field] ?? fallback]));
+    const copy = Object.fromEntries(Object.entries(defaults).map(([field, fallback]) => [field, row[field] ?? fallback]));
+    if (row.partIcon) copy.partIcon = row.partIcon;
+    if (row.partSize) copy.partSize = row.partSize;
+    return copy;
 }
 export function getInputRuleValidationMessage(rows) {
     if (!Array.isArray(rows)) return '输入规则必须为表格数据。';

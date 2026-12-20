@@ -7,6 +7,7 @@ export const STATION_TYPES = [
   { value: "parking", label: "停靠站点", color: "#3b82f6", fill: "#dbeafe" },
   { value: "charging", label: "充电站点", color: "#16a34a", fill: "#dcfce7" },
   { value: "junction", label: "路径节点", color: "#9333ea", fill: "#f3e8ff" },
+  { value: "elevator", label: "提升机站点", color: "#ea580c", fill: "#ffedd5" },
 ];
 
 export const DEFAULT_STATION_SIZE = { width: 3, height: 3 };

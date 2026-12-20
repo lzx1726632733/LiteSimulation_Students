@@ -61,7 +61,16 @@ const handlePlacementDone = () => {
 
 const undoCanvasEdit = () => workspaceLayoutRef.value?.undoCanvasEdit()
 
+let componentClipboard = null
 const shortcutCommands = {
+  'copy-components': {
+    when: event => workspaceLayoutRef.value?.canCopyComponents(event.target),
+    run: () => { componentClipboard = workspaceLayoutRef.value.copyComponents() },
+  },
+  'paste-components': {
+    when: event => componentClipboard && workspaceLayoutRef.value?.canPasteComponents(event.target),
+    run: () => workspaceLayoutRef.value.pasteComponents(componentClipboard),
+  },
   'select-all': {
     when: event => workspaceLayoutRef.value?.canSelectAll(event.target) ?? false,
     run: event => workspaceLayoutRef.value?.selectAll(event.target),

@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="660" height="240" viewBox="0 0 660 240">
+  <title>共用料点标记示意图</title>
+  <defs>
+    <linearGradient id="split">
+      <stop offset="50%" stop-color="#16a34a"/>
+      <stop offset="50%" stop-color="#dc2626"/>
+    </linearGradient>
+    <circle id="belt" r="4" fill="white" stroke="url(#split)" stroke-width="2"/>
+    <rect id="agv" x="-4" y="-4" width="8" height="8" fill="white" stroke="url(#split)" stroke-width="2"/>
+    <g id="all">
+      <rect x="-4" y="-4" width="8" height="8" fill="white" stroke="url(#split)" stroke-width="1"/>
+      <circle r="4" fill="none" stroke="url(#split)" stroke-width="1"/>
+    </g>
+  </defs>
+  <rect width="660" height="240" rx="12" fill="#f4f7fb"/>
+  <g font-family="Microsoft YaHei, sans-serif" font-size="15" fill="#23354c" text-anchor="middle">
+    <text x="110" y="32">传送带上下料共用</text>
+    <text x="330" y="32">AGV 上下料共用</text>
+    <text x="550" y="32">四个料点共用</text>
+    <use href="#belt" transform="translate(110 102) scale(4)"/>
+    <use href="#agv" transform="translate(330 102) scale(4)"/>
+    <use href="#all" transform="translate(550 102) scale(4)"/>
+    <use href="#belt" x="110" y="176"/>
+    <use href="#agv" x="330" y="176"/>
+    <use href="#all" x="550" y="176"/>
+    <text x="330" y="219" font-size="13" fill="#52647a">上排放大 4 倍　 ·　 下排原尺寸　 ·　 <tspan fill="#15803d">左绿上料</tspan>　 <tspan fill="#dc2626">右红下料</tspan></text>
+  </g>
+</svg>

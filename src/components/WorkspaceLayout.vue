@@ -34,7 +34,8 @@
                           :data-bs-title="item.name">
                         <label class="btn coordinate-system-toggle">
                             <img class="btn-img" :src="item.icon" alt=""/>
-                            <input v-model="canvasVisibility[item.id]" type="checkbox" :aria-label="'显示' + item.name"/>
+                            <input v-model="canvasVisibility[item.id]" type="checkbox"
+                                   :aria-label="item.id === 'autoAlignment' ? '启用自动对齐' : '显示' + item.name"/>
                         </label>
                     </span>
                     <span v-if="item.id.includes('separator')">
@@ -53,6 +54,7 @@
                     :show-coordinate-system="canvasVisibility['coordinate-system']"
                     :show-grid="canvasVisibility.grid"
                     :show-names="canvasVisibility.names"
+                    :auto-alignment="canvasVisibility.autoAlignment"
                     :selectedId="selectedId"
                     :selectedIds="selectedIds"
                     @placement-done="emit('placement-done')"
@@ -113,7 +115,7 @@
                                :apply-draft="applyComponentProperties"
                                @close="closeComponentProperties" @open-dialog="openComponentPropertyEditor"
                                @edit-basic="stageComponentProperties"/>
-    <InputRuleDialog v-if="active && activeDialog?.dialogType === 'input-rule' && dialogItem"
+    <InputRuleDialog :components="activeDialog?.componentDraft ? componentPropertiesComponents : placedComponents" v-if="active && activeDialog?.dialogType === 'input-rule' && dialogItem"
                      :key="activeDialog.key" :item="dialogItem" @close="activeDialog = null" @save="saveDialog"/>
     <Dialog v-else-if="active && activeDialog && dialogItem"
             :key="activeDialog.key"
@@ -130,11 +132,12 @@ import ResourceSidebar from './ResourceSidebar.vue'
 import DesignCanvas from './DesignCanvas.vue'
 import PropertyPanel from './PropertyPanel.vue'
 import ComponentPropertiesDialog from './ComponentPropertiesDialog.vue'
+import {partRegistry, checkPartChanges} from '../utils/partTypeRegistry.js'
 import InputRuleDialog from './InputRuleDialog.vue'
 import {getAssemblyBufferError} from '../utils/assemblyBuffer.js'
 import {getAssemblyTableError, copyAssemblyRows} from '../utils/assemblyTable.js'
 import {getDisassemblyTableError, copyDisassemblyRows} from '../utils/disassemblyTable.js'
-import {INPUT_PROPERTY_DEFAULTS, isValidInputProperty, createInputRule, copyInputRule, getInputRuleValidationMessage} from '../utils/inputRules.js'
+import {INPUT_PROPERTY_DEFAULTS, isValidInputProperty, createNextInputRule, copyInputRule, getInputRuleValidationMessage} from '../utils/inputRules.js'
 import Dialog from './Dialog.vue'
 import ConsolePanel from './ConsolePanel.vue'
 import {getComponentLabel} from '../utils/componentLabel.js'
@@ -145,7 +148,7 @@ import {menuControls} from "@/config/controlMenuData";
 import {canvasToolBarMenus} from '../config/canvasToolBarMenuData.js'
 import {createBootstrapTooltipDirective} from '../assets/bootstrap/tooltipController.js'
 import {WORKSTATION_PROPERTY_DEFAULTS, PARALLEL_WORKSTATION_PROPERTY_DEFAULTS, isValidWorkstationProperty, isValidParallelWorkstationProperty, ensureParallelWorkstationEquipment} from '../utils/workstationProperties.js'
-import {fitComponentPorts, getAgvEndpointPosition, getLocalComponentPorts, setComponentPortOffset, setComponentPortsEnabled} from '../utils/componentPorts.js'
+import {fitComponentPorts, formatAgvEndpointLabel, getAgvEndpointPosition, getLocalComponentPorts, resolveAgvPortKey, setComponentPortOffset, setComponentPortsEnabled} from '../utils/componentPorts.js'
 import {DEFAULT_WORKPIECE_SPEED, getConnectionGeometry, getConnectionSegmentMove, getEditableRouteGeometry} from '../utils/connectionLine.js'
 import {distanceToCollisionFootprint, getCollisionFootprint, hasComponentCollision, resolveComponentDrag} from '../utils/componentCollision.js'
 
@@ -155,7 +158,7 @@ const props = defineProps({active: {type: Boolean, default: true}})
 // 定义 emit
 const emit = defineEmits(['placement-done'])
 
-const canvasVisibility = ref({'coordinate-system': true, grid: true, names: true})
+const canvasVisibility = ref({'coordinate-system': true, grid: true, names: true, autoAlignment: true})
 
 // 当前激活的控件信息
 const activeControl = ref(null)
@@ -165,6 +168,7 @@ const logs = ref([])
 
 // 已放置控件列表（单一数据源，画布与模型树共享）
 const placedComponents = ref([])
+const registry = computed(() => partRegistry(placedComponents.value))
 
 const MAX_CANVAS_UNDO_STEPS = 100
 const canvasHistory = []
@@ -223,7 +227,7 @@ const componentPropertiesId = ref(null)
 const componentPropertiesDialog = ref(null)
 const componentPropertiesChanges = ref({})
 const componentPropertiesRelated = ref({})
-const componentPropertiesComponents = computed(() => placedComponents.value.map(item => componentPropertiesRelated.value[item.id] ?? item))
+const componentPropertiesComponents = computed(() => placedComponents.value.map(item => item.id === componentPropertiesId.value ? componentPropertiesDraft.value : componentPropertiesRelated.value[item.id] ?? item))
 const componentPropertiesItem = computed(() => placedComponents.value.find(item => item.id === componentPropertiesId.value))
 const hasBasicPropertyChanges = computed(() => Object.keys(componentPropertiesChanges.value).length > 0 || Object.keys(componentPropertiesRelated.value).length > 0)
 const componentPropertiesDraft = computed(() => componentPropertiesItem.value && {
@@ -254,12 +258,17 @@ function openComponentProperties(id) {
     }
 }
 
-function updateStationType(target, value) {
-    const station = STATION_TYPES.find(type => type.value === value)
-    if (!station || getStationType(target).value === value) return
-    target.index = getNextStationIndex(placedComponents.value, value, target.id)
-    target.stationType = value
-    target.name = station.label
+function updateStationProperties(target, {stationType, liftTime}) {
+    const station = STATION_TYPES.find(type => type.value === stationType)
+    if (station && getStationType(target).value !== stationType) {
+        target.index = getNextStationIndex(placedComponents.value, stationType, target.id)
+        target.stationType = stationType
+        target.name = station.label
+    }
+    if (target.stationType === 'elevator') {
+        target.liftTime ??= 0
+        if (Number.isFinite(liftTime) && liftTime >= 0) target.liftTime = liftTime
+    }
 }
 
 function shapeDimensions(item, properties) {
@@ -335,7 +344,7 @@ function stageComponentProperties({id, ...properties}) {
             }
         }
     } else {
-        if (item.type === 'node') updateStationType(draft, properties.stationType)
+        if (item.type === 'node') updateStationProperties(draft, properties)
         const center = getComponentCenter(draft)
         if (typeof properties.shadowColor === 'string' && /^#[\da-f]{6}$/i.test(properties.shadowColor)) draft.shadowColor = properties.shadowColor
         const previousPorts = getLocalComponentPorts(draft)
@@ -389,6 +398,7 @@ const applyComponentProperties = recordCanvasEdit(() => {
             const proposed = {...componentPropertiesDraft.value}
 
             if (hasComponentCollision(placedComponents.value, [proposed])) return {error: '调整后的控件与其他控件重叠，请修改尺寸或方向。'}
+            if (!checkPartChanges(placedComponents.value, item, proposed)) return {error: '已取消工件类型修改。'}
             applyComponentGeometry(item, proposed)
             if (item.type === 'parallelWorkstation') ensureParallelWorkstationEquipment(item)
         }
@@ -460,6 +470,36 @@ function canSelectAll(target) {
     return ['model-tree', 'canvas', 'console'].includes(getWorkspacePanel(target))
 }
 
+function canPasteComponents(target) {
+    return !activeDialog.value && !componentPropertiesId.value &&
+        ['model-tree', 'canvas'].includes(getWorkspacePanel(target))
+}
+
+function canCopyComponents(target) {
+    return canPasteComponents(target) && selectedIds.value.length > 0
+}
+
+function copyComponents() {
+    const ids = new Set(selectedIds.value)
+    const items = placedComponents.value.filter(item => ids.has(item.id) &&
+        (!['connectionLine', 'AGVpath'].includes(item.type) || (ids.has(item.fromId) && ids.has(item.toId))))
+    if (items.length < ids.size) handleAddLog('复制连线或路径时需同时选中两端控件，已跳过不完整的连接。')
+    return items.length ? JSON.stringify(items) : null
+}
+
+const insertCopies = recordCanvasEdit(items => {
+    placedComponents.value.push(...items)
+    handleSelectComponents(items.map(item => item.id))
+})
+
+function pasteComponents(snapshot) {
+    const canvas = designCanvas.value
+    canvas.finishCanvasDrag()
+    const copies = canvas.prepareCopies(JSON.parse(snapshot), placedComponents.value)
+    insertCopies(copies)
+    canvas.revealCopies(copies)
+}
+
 function selectAll(target) {
     const panel = getWorkspacePanel(target)
     if (panel === 'console') {
@@ -503,7 +543,7 @@ const handleComponentPlaced = recordCanvasEdit((component) => {
         for (const [field, fallback] of Object.entries(INPUT_PROPERTY_DEFAULTS)) {
             if (!isValidInputProperty(field, component[field])) component[field] = fallback
         }
-        component.inputRuleRows ??= [createInputRule()]
+        component.inputRuleRows ??= [createNextInputRule([...registry.value.values()])]
     }
 
     if (hasComponentCollision(placedComponents.value, [component])) {
@@ -621,10 +661,22 @@ function getConnectedAgvPathChanges(proposedComponents, translateWaypoints = fal
     const paths = []
     for (const component of placedComponents.value) {
         if (component.type !== 'AGVpath' || !component.nodes?.length) continue
-        const from = getAgvEndpointPosition(byId.get(component.fromId), component.fromPort)
-        const to = getAgvEndpointPosition(byId.get(component.toId), component.toPort)
-        if (!from && !to) continue
         const first = component.nodes[0], last = component.nodes.at(-1)
+        const updates = {}
+        function endpoint(side, previous) {
+            const item = byId.get(component[side + 'Id'])
+            if (!item) return null
+            const key = component[side + 'Port']
+            const resolved = resolveAgvPortKey(item, key, previous)
+            if (resolved !== key) {
+                updates[side + 'Port'] = resolved
+                updates[side + 'Name'] = formatAgvEndpointLabel(getComponentLabel(item), resolved)
+            }
+            return getAgvEndpointPosition(item, resolved)
+        }
+        const from = endpoint('from', first)
+        const to = endpoint('to', last)
+        if (!from && !to) continue
         const dx = from ? from.x - first.x : 0
         const dy = from ? from.y - first.y : 0
         const distinctEndpoints = component.fromId !== component.toId || component.fromPort !== component.toPort
@@ -635,14 +687,14 @@ function getConnectedAgvPathChanges(proposedComponents, translateWaypoints = fal
             if (index === component.nodes.length - 1 && to) return to
             return translate ? {x: point.x + dx, y: point.y + dy} : point
         })
-        paths.push({component, proposed: {...component, nodes}})
+        paths.push({component, updates: {...updates, nodes}})
     }
     return paths
 }
 
 function applyAgvPathChanges(paths) {
-    for (const {component, proposed} of paths) {
-        component.nodes = proposed.nodes
+    for (const {component, updates} of paths) {
+        Object.assign(component, updates)
         clampAGVPathCornerRadii(component)
     }
 }
@@ -740,7 +792,6 @@ const handleUpdateComponentProperties = recordCanvasEdit((properties) => {
         portOffset,
         portAvailability,
         shadowColor,
-        stationType,
         cornerRadii,
         travelDirection
     } = properties
@@ -809,7 +860,10 @@ const handleUpdateComponentProperties = recordCanvasEdit((properties) => {
 
     if (target.type === 'connectionLine') return
 
-    applyProductionProperties(target, properties)
+    const production = {...target}
+    applyProductionProperties(production, properties)
+    if (!checkPartChanges(placedComponents.value, target, production)) return
+    Object.assign(target, production)
     if (target.type === 'parallelWorkstation' && isValidParallelWorkstationProperty('equipmentCount', properties.equipmentCount)) {
         ensureParallelWorkstationEquipment(target)
     }
@@ -858,9 +912,13 @@ const handleUpdateComponentProperties = recordCanvasEdit((properties) => {
         setComponentPortOffset(proposed, portOffset.key, portOffset.point)
         applyComponentGeometry(target, proposed)
     }
-    if (portAvailability) setComponentPortsEnabled(target, portAvailability.key ?? portAvailability.group, portAvailability.enabled)
+    if (portAvailability) {
+        const proposed = {...target}
+        setComponentPortsEnabled(proposed, portAvailability.key ?? portAvailability.group, portAvailability.enabled)
+        applyComponentGeometry(target, proposed)
+    }
     if (typeof shadowColor === 'string') target.shadowColor = shadowColor
-    if (target.type === 'node') updateStationType(target, stationType)
+    if (target.type === 'node') updateStationProperties(target, properties)
 })
 
 // 多选拖动同时更新控件及关联端点，避免中间状态误缩小圆角。
@@ -903,6 +961,8 @@ const handleRenameComponent = recordCanvasEdit(({id, displayName}) => {
 const handleRemoveComponent = recordCanvasEdit((id) => {
     const target = placedComponents.value.find((item) => item.id === id)
     if (!target) return
+
+    if (!checkPartChanges(placedComponents.value, target, null)) return
 
     // 连着被删控件的连接线会失去一端，必须一并删除，否则画布上会残留悬空的线
     const orphanLines = placedComponents.value.filter(
@@ -1046,6 +1106,10 @@ onBeforeUnmount(() => {
 
 // 暴露方法供 App.vue 调用
 defineExpose({
+    canCopyComponents,
+    canPasteComponents,
+    copyComponents,
+    pasteComponents,
     handleControlChange,
     undoCanvasEdit,
     canSelectAll,

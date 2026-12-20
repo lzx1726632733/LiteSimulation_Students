@@ -95,13 +95,32 @@ export function getComponentPortPosition(component, key) {
     return {x: center.x + offset.x, y: center.y + offset.y};
 }
 
+// 路径用已有的 agv 分组键同时绑定两个共用料点。
+export function resolveAgvPortKey(component, key, previous) {
+    if (!component || !key) return key;
+    const load = getComponentPortPosition(component, 'agvLoadPoint');
+    const unload = getComponentPortPosition(component, 'agvUnloadPoint');
+    if (!load || !unload) return key;
+    const loadEnabled = areComponentPortsEnabled(component, 'agvLoadPoint');
+    const unloadEnabled = areComponentPortsEnabled(component, 'agvUnloadPoint');
+    if (loadEnabled && unloadEnabled && Math.hypot(load.x - unload.x, load.y - unload.y) < 1e-9) return 'agv';
+    if (key !== 'agv') return key;
+    if (loadEnabled !== unloadEnabled) return loadEnabled ? 'agvLoadPoint' : 'agvUnloadPoint';
+    if (!loadEnabled) return key;
+    // 拆分共用点后，路径留在距离原端点最近的料点。
+    const distance = point => Math.hypot(point.x - previous.x, point.y - previous.y);
+    return distance(load) <= distance(unload) ? 'agvLoadPoint' : 'agvUnloadPoint';
+}
+
 export function getAgvEndpointPosition(component, portKey) {
     if (!portKey) return component?.type === 'node' ? getComponentCenter(component) : null;
+    if (portKey === 'agv') return getComponentPortPosition(component, 'agvLoadPoint');
     if (portKey !== 'agvLoadPoint' && portKey !== 'agvUnloadPoint') return null;
     return getComponentPortPosition(component, portKey);
 }
 
 export function formatAgvEndpointLabel(componentLabel, portKey) {
+    if (portKey === 'agv') return `${componentLabel} 路 AGV上下料共用点`;
     const port = PORTS.find(entry => entry.group === 'agv' && entry.key === portKey);
     return port ? `${componentLabel} · AGV${port.label}` : componentLabel;
 }

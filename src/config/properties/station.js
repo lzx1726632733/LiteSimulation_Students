@@ -15,6 +15,11 @@ export default {
                 ...[...dimensions, shapeField].map(field => ({
                     ...field, visible: item => getStationType(item).value !== 'junction',
                 })),
+                {
+                    key: 'liftTime', label: '提升时间', editor: 'number', unit: '秒', min: 0,
+                    visible: item => getStationType(item).value === 'elevator',
+                    read: item => item.liftTime ?? 0,
+                },
                 coordinates,
             ],
         },

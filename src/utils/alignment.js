@@ -65,26 +65,69 @@ export const alignPolygonEdges = (moving, targets, threshold, lockedAxis = null,
   return intersection ?? best;
 };
 
+// 若中点在吸附范围内，另一端一定在当前料点关于站点中心的镜像位置附近。
+// 按两倍吸附距离分格查找，避免每次移动都枚举画布上所有料点对。
+export const findPortMidpoint = (center, targets, threshold, lockedAxis = null) => {
+  const cells = new Map();
+  const cell = value => Math.floor(value / (2 * threshold));
+  let best = null;
+  for (const {id, ports} of targets) {
+    for (const point of ports ?? []) {
+      const mx = cell(2 * center.x - point.x);
+      const my = cell(2 * center.y - point.y);
+      for (let x = mx - 1; x <= mx + 1; x++) for (let y = my - 1; y <= my + 1; y++) {
+        const neighbors = cells.get(`${x},${y}`);
+        if (!neighbors) continue;
+        for (const other of neighbors) {
+          if (other.id === id) continue;
+          const a = other.point;
+          const midpoint = {x: (a.x + point.x) / 2, y: (a.y + point.y) / 2};
+          if (lockedAxis && Math.abs(midpoint[lockedAxis] - center[lockedAxis]) > 1e-9) continue;
+          const distance = Math.hypot(midpoint.x - center.x, midpoint.y - center.y);
+          if (distance > threshold + 1e-10) continue;
+          const span = Math.hypot(a.x - point.x, a.y - point.y);
+          if (span < 1e-9) continue;
+          // 多对料点共用一个中点时，显示距离更近的那一对。
+          if (!best || distance < best.distance - 1e-10 ||
+              (Math.abs(distance - best.distance) <= 1e-10 && span < best.span)) {
+            best = {midpoint, distance, span, fromPoint: a, toPoint: point};
+          }
+        }
+      }
+      const key = `${cell(point.x)},${cell(point.y)}`;
+      if (!cells.has(key)) cells.set(key, []);
+      cells.get(key).push({id, point});
+    }
+  }
+  return best;
+};
+
 export const alignBounds = (raw, fallback, targets, threshold, lockedAxis = null) => {
   const anchors = (bounds, axis) => {
     const size = axis === "x" ? bounds.width : bounds.height;
+    const points = (bounds.ports ?? []).map(point => ({ value: point[axis], kind: "port", point }));
+    if (bounds.portsOnly) return points;
     return [
       { value: bounds[axis], kind: "edge" },
       { value: bounds[axis] + size / 2, kind: "center" },
       { value: bounds[axis] + size, kind: "edge" },
+      ...points,
     ];
   };
   const matches = {};
   for (const axis of ["x", "y"]) {
     if (axis === lockedAxis) continue;
     let best = null;
+    const sources = anchors(raw, axis);
     for (const target of targets) {
       if (target.axes && !target.axes.includes(axis)) continue;
-      for (const sourceAnchor of anchors(raw, axis)) {
+      const destinations = anchors(target, axis);
+      for (const sourceAnchor of sources) {
         if (target.anchorKinds && !target.anchorKinds.includes(sourceAnchor.kind)) continue;
-        for (const targetAnchor of anchors(target, axis)) {
-          // 中线对中线；同侧边缘对齐及相邻边缘贴合。
-          if (sourceAnchor.kind !== targetAnchor.kind) continue;
+        for (const targetAnchor of destinations) {
+          // 料点可对齐其他料点、中线和边缘。其余锚点仍按同类匹配。
+          const port = sourceAnchor.point || targetAnchor.point;
+          if (!port && sourceAnchor.kind !== targetAnchor.kind) continue;
           const delta = targetAnchor.value - sourceAnchor.value;
           const distance = Math.abs(delta);
           if (distance > threshold + 1e-10) continue;
@@ -93,7 +136,8 @@ export const alignBounds = (raw, fallback, targets, threshold, lockedAxis = null
               ((target.id === "origin" && best.target.id !== "origin") ||
                 (target.id !== "origin" && best.target.id !== "origin" &&
                   sourceAnchor.kind === "center" && best.kind !== "center")))) {
-            best = { delta, distance, target, value: targetAnchor.value, kind: sourceAnchor.kind };
+            best = { delta, distance, target, value: targetAnchor.value, kind: port ? "port" : sourceAnchor.kind,
+              sourcePoint: sourceAnchor.point, targetPoint: targetAnchor.point };
           }
         }
       }
@@ -109,10 +153,12 @@ export const alignBounds = (raw, fallback, targets, threshold, lockedAxis = null
   const guides = Object.entries(matches).map(([axis, match]) => {
     const other = axis === "x" ? "y" : "x";
     const size = axis === "x" ? "height" : "width";
+    const source = match.sourcePoint ? match.sourcePoint[other] + (aligned[other] - raw[other]) : null;
+    const destination = match.targetPoint?.[other];
     return {
       axis, value: match.value, kind: match.kind, targetId: match.target.id,
-      from: Math.min(aligned[other], match.target[other]),
-      to: Math.max(aligned[other] + aligned[size], match.target[other] + match.target[size]),
+      from: Math.min(source ?? aligned[other], destination ?? match.target[other]),
+      to: Math.max(source ?? aligned[other] + aligned[size], destination ?? match.target[other] + match.target[size]),
     };
   });
   return { x: Number(aligned.x.toFixed(10)), y: Number(aligned.y.toFixed(10)), guides };
