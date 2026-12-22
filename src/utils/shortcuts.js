@@ -1,5 +1,5 @@
 const storageKey = 'litesimulation.shortcuts.v1';
-const modifiers = {ctrlKey: 'Ctrl', altKey: 'Alt', shiftKey: 'Shift', metaKey: 'Meta'};
+export const modifiers = {ctrlKey: 'Ctrl', altKey: 'Alt', shiftKey: 'Shift', metaKey: 'Meta'};
 const sideButtons = {3: {label: '鼠标后退侧键', mask: 8}, 4: {label: '鼠标前进侧键', mask: 16}};
 
 export function normalizeShortcutBinding(binding) {
@@ -16,6 +16,7 @@ export function normalizeShortcutBinding(binding) {
 }
 
 export function formatShortcutBinding(binding) {
+    if (binding.hold) return modifiers[binding.hold] + ' + 鼠标左键';
     if (binding.button !== undefined) return sideButtons[binding.button].label;
     return [
         ...Object.entries(modifiers).filter(([key]) => binding[key]).map(([, label]) => label),
@@ -24,9 +25,13 @@ export function formatShortcutBinding(binding) {
 }
 
 function withDefaults(saved, defaults) {
-    return Object.fromEntries(Object.entries(defaults).map(([id, binding]) => [
-        id, normalizeShortcutBinding(saved?.[id]) ?? {...binding},
-    ]));
+    return Object.fromEntries(Object.entries(defaults).map(([id, binding]) => {
+        const value = saved?.[id];
+        if (binding.hold) {
+            return [id, Object.hasOwn(modifiers, value?.hold) ? {hold: value.hold} : {...binding}];
+        }
+        return [id, normalizeShortcutBinding(value) ?? {...binding}];
+    }));
 }
 
 export function loadShortcutBindings(target, defaults) {
@@ -56,7 +61,7 @@ function matchesBinding(event, binding) {
 
 // 窗口内统一分发快捷键，配置只记录按键，命令由应用提供。
 export function installShortcuts(target, bindings, commands) {
-    const entries = Object.entries(bindings).map(([id, binding]) => {
+    const entries = Object.entries(bindings).filter(([, binding]) => !binding.hold).map(([id, binding]) => {
         const command = commands[id];
         return {binding, run: typeof command === 'function' ? command : command?.run, when: command?.when};
     });

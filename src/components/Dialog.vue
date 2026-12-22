@@ -21,13 +21,19 @@
                     <div class="shortcut-list">
                         <div v-for="(binding, id) in draft" :key="id" class="shortcut-row">
                             <span class="command-label">{{ shortcutLabels[id] }}</span>
-                            <kbd>{{ formatShortcutBinding(binding) }}</kbd>
+                            <template v-if="binding.hold">
+                                <kbd>{{ modifiers[binding.hold] }}</kbd>
+                                <span>+</span>
+                                <kbd class="fixed-key" title="鼠标左键不可更改">鼠标左键</kbd>
+                            </template>
+                            <kbd v-else>{{ formatShortcutBinding(binding) }}</kbd>
                             <button type="button" :aria-pressed="recordingId === id" @click="toggleRecording(id)">
                                 {{ recordingId === id ? '取消录入' : '更改' }}
                             </button>
                         </div>
                     </div>
-                    <p v-if="recordingId" class="recording-hint" role="status">按下键盘快捷键，或在窗口内按鼠标侧键。按 Esc 取消录入。</p>
+                    <p v-if="draft[recordingId]?.hold" class="recording-hint" role="status">按下 Ctrl、Shift、Alt 或 Meta，配合鼠标左键连续摆放。按 Esc 取消录入。</p>
+                    <p v-else-if="recordingId" class="recording-hint" role="status">按下键盘快捷键，或在窗口内按鼠标侧键。按 Esc 取消录入。</p>
                     <p v-if="recordingError || saveError" class="shortcut-error" role="alert">{{ recordingError || saveError }}</p>
                 </div>
             </template>
@@ -97,7 +103,7 @@ let topDialogLayer = 1049;
 <script setup>
 import {computed, onBeforeUnmount, onMounted, reactive, ref, useId, watch} from 'vue';
 import {shortcutBindings, shortcutLabels} from '../config/shortcuts.js';
-import {formatShortcutBinding, normalizeShortcutBinding} from '../utils/shortcuts.js';
+import {formatShortcutBinding, modifiers, normalizeShortcutBinding} from '../utils/shortcuts.js';
 import {getComponentLabel} from '../utils/componentLabel.js';
 import dialogIcon from '../assets/icons/logo.svg';
 import connectionIcon from '../assets/icons/connectionLine.svg';
@@ -207,6 +213,11 @@ function recordKey(event) {
         stopRecording();
         return;
     }
+    if (draft.value[recordingId.value].hold) {
+        const hold = {Control: 'ctrlKey', Shift: 'shiftKey', Alt: 'altKey', Meta: 'metaKey'}[event.key];
+        if (hold && !event.repeat) setBinding({hold});
+        return;
+    }
     if (event.repeat || ['Control', 'Alt', 'Shift', 'Meta'].includes(event.key)) return;
     const binding = normalizeShortcutBinding(event);
     if (binding) setBinding(binding);
@@ -219,7 +230,7 @@ function preventSideNavigation(event) {
 
 function recordMouse(event) {
     preventSideNavigation(event);
-    if (recordingId.value === null) return;
+    if (recordingId.value === null || draft.value[recordingId.value].hold) return;
     const binding = normalizeShortcutBinding(event);
     if (binding) setBinding(binding);
 }
@@ -414,6 +425,7 @@ onBeforeUnmount(() => {
 .shortcut-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 12px 0; }
 .command-label { flex: 1; min-width: 96px; }
 .shortcut-row kbd { padding: 4px 8px; border: 1px solid #e2e8f0; border-radius: 4px; background: #f1f5f9; color: #334155; font: inherit; }
+.shortcut-row .fixed-key { background: #e2e8f0; color: #64748b; box-shadow: inset 0 1px 3px #0f172a1a; }
 .reset-button { margin-right: auto; }
 .recording-hint, .shortcut-error { margin: 0 16px 12px; }
 .recording-hint { color: #1d4ed8; }

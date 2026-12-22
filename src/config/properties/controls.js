@@ -1,4 +1,4 @@
-import {basicInformation, coordinates, dimensions, rotation, shapeField} from './common.js';
+import {basicInformation, configurationInfo, coordinates, dimensions, rotation, shapeField} from './common.js';
 import {getDefaultShadowColor, getCircleRadius, MIN_CIRCLE_RADIUS} from '../../utils/componentAppearance.js';
 import {getComponentLabel} from '../../utils/componentLabel.js';
 import {DEFAULT_WORKPIECE_SPEED, getConveyorWidth, getEditableRouteGeometry} from '../../utils/connectionLine.js';
@@ -44,6 +44,8 @@ const conveyorCenter = coordinates.fields.map((field, i) => ({
     },
 }));
 
+const processInfo = configurationInfo('工序流转');
+
 export const controls = [
     ...Object.entries(production).map(([type, [name, ...sections]]) => control(type, name, [
         rotation, {key: 'dimensions', editor: 'pair', fields: dimensions},
@@ -59,7 +61,20 @@ export const controls = [
         route,
     ], [...endpoints, ...conveyorCenter]),
     control('createScript', '创建脚本', [...dimensions, shapeField, {key: 'rotationDelta', label: '方向调整', editor: 'turn'}, coordinates]),
-    control('processSheet', '工序表', [...dimensions, coordinates]),
+    {
+        type: 'processSheet',
+        dialogSize: {width: 880, height: 500},
+        groups: [
+            {id: 'flow', label: '工序流转配置', fields: [{key: 'processFlows', editor: 'process-flow'}]},
+            processInfo,
+        ],
+        panelGroups: [
+            {id: 'basic', label: '工序流转', expanded: true, fields: [
+                {key: 'configure', label: '工序流转配置', editor: 'component-properties'},
+            ]},
+            processInfo,
+        ],
+    },
     control('rectangularObstacle', '矩形障碍物', [
         ...dimensions.map(field => ({...field, read: item => getComponentFootprint(item)[field.key]})),
         {key: 'rotationDelta', label: '方向调整', editor: 'turn'}, coordinates,

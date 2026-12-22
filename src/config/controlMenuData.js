@@ -9,8 +9,8 @@ export const tabList = [
 ];
 
 export const singleInstanceMessages = new Map([
-    ['AGVconfiguration', '无法放置：画布中只能有一个 AGV 配置组件。'],
-    ['processSheet', '无法放置：画布中只能有一个工序表。'],
+    ['AGVconfiguration', '无法放置：画布中只能有一个 AGV 系统组件。'],
+    ['processSheet', '无法放置：画布中只能有一个工序流转控件。'],
 ]);
 
 export const menuControls = {
@@ -24,10 +24,10 @@ export const menuControls = {
         {id: 7, name: "拆卸站", icon: "/src/assets/icons/disassemblyWorkstation.svg", type: "disassemblyWorkstation"},
         {id: 8, name: "缓冲区", icon: "/src/assets/icons/buffer.svg", type: "buffer"},
         {id: 9, name: "传送带", icon: "/src/assets/icons/connectionLine.svg", type: "connectionLine"},
-        {id: 10, name: "工件流转", icon: "/src/assets/icons/processSheet.svg", type: "processSheet"}
+        {id: 10, name: "工序流转", icon: "/src/assets/icons/processSheet.svg", type: "processSheet"}
     ],
     logistics: [
-        {id: 1, name: "AGV配置", icon: "/src/assets/icons/AGVconfiguration.svg", type: "AGVconfiguration"},
+        {id: 1, name: "AGV系统", icon: "/src/assets/icons/AGVconfiguration.svg", type: "AGVconfiguration"},
         {id: 2, name: "AGV路径", icon: "/src/assets/icons/AGVpath.svg", type: "AGVpath"},
         {id: 3, name: "站点", icon: "/src/assets/icons/node.svg", type: "node"},
         {id: 4, name: "立体仓库", icon: "/src/assets/icons/warehouse.svg", type: "warehouse"},

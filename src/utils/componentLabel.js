@@ -9,5 +9,7 @@ export const getComponentLabel = (component) => {
   if (typeof custom === "string" && custom.trim() !== "") {
     return custom.trim();
   }
+  if (component.type === "AGVconfiguration") return "AGV系统";
+  if (component.type === "processSheet") return "工序流转";
   return `${component.name}${component.index}`;
 };

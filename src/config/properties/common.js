@@ -1,3 +1,4 @@
+import {getDefaultShadowColor} from '../../utils/componentAppearance.js';
 import {getComponentLabel} from '../../utils/componentLabel.js';
 import {getComponentBounds, getComponentCenter, getComponentRotationDegrees} from '../../utils/stations.js';
 
@@ -31,4 +32,10 @@ export function basicInformation(typeLabel, defaultColor) {
             {key: 'shadowColor', label: '阴影颜色', editor: 'color', read: item => item.shadowColor || defaultColor(item)},
         ],
     };
+}
+
+export function configurationInfo(name) {
+    const info = basicInformation(name, item => getDefaultShadowColor(item.type));
+    info.fields.push({key: 'dimensions', editor: 'pair', fields: dimensions}, coordinates);
+    return info;
 }

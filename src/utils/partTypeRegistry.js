@@ -36,6 +36,7 @@ export function partRegistry(items = []) {
                 for (const part of row.outputs ?? []) collect(part, true, '拆出工件');
             }
         }
+        for (const row of item.processFlows ?? []) collect(row, false, '工序流转');
         for (const row of item.bufferAllocations ?? []) collect(row, false, '缓冲区');
     }
     for (const entry of registry.values()) {

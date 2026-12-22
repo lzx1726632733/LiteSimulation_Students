@@ -191,13 +191,25 @@ const wallRouteUtils = vm.runInNewContext(fs.readFileSync(
 const agvConfigurationUtils = vm.runInNewContext(fs.readFileSync(
   path.resolve(__dirname, '../src/utils/agvConfiguration.js'), 'utf8',
 ).replace(/^import .*;\r?$/gm, '').replace(/export (const|function) /g, '$1 ') +
-  '\n;({AGV_CONFIGURATION_TYPE,AGV_COUNT_PER_STATION,createAgvRow,canParkAgv,findAgvConfiguration,getAgvRowsError,isAgvParkingStation,isValidAgvRange})',
+  '\n;({AGV_CONFIGURATION_TYPE,AGV_COUNT_PER_STATION,agvSizeInMeters,normalizeAgvRow,createAgvRow,canParkAgv,findAgvConfiguration,getAgvRowsError,isAgvParkingStation,isValidAgvRange})',
 {...stations, ...shapeGeometry, ...workstationProperties});
 const agvNetworkUtils = vm.runInNewContext(fs.readFileSync(
   path.resolve(__dirname, '../src/utils/agvNetwork.js'), 'utf8',
 ).replace(/^import .*;\r?$/gm, '').replace(/export (const|function) /g, '$1 ') +
   '\n;({getAgvEndpointId,getAgvNetwork,getShortestAgvRoutes,getShortestAgvPath,getCustomAgvRouteLength,getCustomAgvRoutesError,getWarehouseTrackId})',
 {...agvGeometry, ...componentPorts, ...warehouseUtils});
+
+const groupUtils = vm.runInNewContext(fs.readFileSync(
+  path.resolve(__dirname, '../src/utils/componentGroups.js'), 'utf8',
+).replace(/^import .*;\r?$/gm, '').replace(/export function /g, 'function ') +
+  '\n;({componentGroups,makeGroup,detachGroup,groupAction})', componentAppearance);
+
+const flowUtils = vm.runInNewContext(fs.readFileSync(
+  path.resolve(__dirname, '../src/utils/processFlow.js'), 'utf8',
+).replace(/^import .*;\r?$/gm, '').replace(/export (const|function) /g, '$1 ') +
+  '\n;({buildFlowNetwork,flowProducers,flowSources,flowTargets,flowCandidates,flowDestinations,flowError,expandFlowGroup,FLOW_RULES})',
+{...agvNetworkUtils, ...groupUtils, ...componentAppearance, ...connectionGeometry, ...registryApi,
+  getComponentLabel: item => item.name});
 
 const propertyConfig = vm.runInNewContext(['common', 'station', 'agvConfiguration', 'controls', 'index'].map(name =>
   fs.readFileSync(path.resolve(__dirname, '../src/config/properties', name + '.js'), 'utf8')
@@ -227,7 +239,7 @@ function createCanvas(items = [], onPlacementDone, handlers = {}) {
     setPointerCapture() {},
   });
   const container = vue.markRaw({ clientWidth: 1000, clientHeight: 600 });
-  const props = vue.reactive({ placedComponents: items, activeControl: null, selectedId: null, selectedIds: [] });
+  const props = vue.reactive({ active: true, placedComponents: items, activeControl: null, selectedId: null, selectedIds: [] });
   const events = [];
   const emit = (type, value) => {
     events.push({ type, value });
@@ -280,7 +292,7 @@ function createCanvas(items = [], onPlacementDone, handlers = {}) {
     getComponentLabel: (component) => component.displayName || `${component.name || component.type}${component.index || 1}`,
     requestAnimationFrame: (callback) => { frames.set(++frameId, callback); return frameId; },
     cancelAnimationFrame: (id) => frames.delete(id),
-    window: { devicePixelRatio: 2, addEventListener() {}, removeEventListener() {} },
+    window: Object.assign(new EventTarget(), {devicePixelRatio: 2}),
     Image: class {
       complete = true;
       set src(value) { this.onload?.(); }
@@ -447,16 +459,24 @@ test('AGV warehouse transfers assign addresses, stack within capacity, and expos
 test('AGV configuration is unique and saves one vehicle per eligible parking station', () => {
   const workspace = loadComponent('WorkspaceLayout', {getComponentLabel: item => item.name},
     'placedComponents, handleComponentPlaced, openComponentProperties, stageComponentProperties, applyComponentProperties, handleRemoveComponent, undoCanvasEdit, logs');
-  const config = {id: 'fleet', type: 'AGVconfiguration', name: 'AGV配置', index: 1, x: -8, y: 0, width: 3, height: 3};
+  const config = {id: 'fleet', type: 'AGVconfiguration', name: 'AGV系统', index: 1, x: -8, y: 0, width: 3, height: 3};
   workspace.handleComponentPlaced(config);
   workspace.handleComponentPlaced({...config, id: 'duplicate', x: -14});
   assert.equal(workspace.placedComponents.value.length, 1);
-  assert.match(workspace.logs.value.at(-1), /只能有一个 AGV 配置/);
+  assert.match(workspace.logs.value.at(-1), /只能有一个 AGV 系统/);
 
   const station = {id: 'park', type: 'node', stationType: 'parking', name: '停靠站点', index: 1, x: 0, y: 0, width: 3, height: 3};
   workspace.handleComponentPlaced(station);
   workspace.openComponentProperties(config.id);
   const row = agvConfigurationUtils.createAgvRow(station.id);
+  assert.equal(agvConfigurationUtils.getAgvRowsError([agvConfigurationUtils.createAgvRow()], []), '');
+  const stations = [station, {...station, id: 'park2'}];
+  const fleet = {...row, stationIds: ['park', 'park2'], count: 2};
+  const validate = rows => agvConfigurationUtils.getAgvRowsError(rows, stations);
+  assert.equal(validate([fleet]), '');
+  assert.match(validate([{...fleet, count: 1}]), /已分配/);
+  assert.match(validate([{...fleet, count: 1.5}]), /正整数/);
+  assert.match(validate([fleet, {...row, agvType: 'AGV2'}]), /已被选用/);
   assert.equal(row.count, 1);
   assert.deepEqual([row.emptyAcceleration, row.loadedAcceleration], [0, 0]);
   assert.deepEqual([row.loadTime, row.unloadTime], [0, 0]);
@@ -473,7 +493,7 @@ test('AGV configuration is unique and saves one vehicle per eligible parking sta
   const {loadTime, unloadTime, emptyAcceleration, loadedAcceleration, ...legacyRow} = row;
   workspace.stageComponentProperties({id: config.id, agvRows: [{...legacyRow, agvType: ' AGV-A ', count: 8, unloadTime: 2.5}]});
   assert.equal(workspace.applyComponentProperties().error, undefined);
-  assert.equal(config.agvRows[0].count, 1);
+  assert.equal(config.agvRows[0].count, 8);
   assert.equal(config.agvRows[0].agvType, 'AGV-A');
   assert.deepEqual([config.agvRows[0].emptyAcceleration, config.agvRows[0].loadedAcceleration], [0, 0]);
   assert.deepEqual([config.agvRows[0].loadTime, config.agvRows[0].unloadTime], [0, 2.5]);
@@ -485,9 +505,483 @@ test('AGV configuration is unique and saves one vehicle per eligible parking sta
   assert.equal(config.agvRows[0].loadTime.parameters.join(', '), '1, 3');
   assert.equal(config.agvRows[0].unloadTime, 2.5);
   workspace.handleRemoveComponent(station.id);
-  assert.equal(config.agvRows.length, 0);
+  assert.equal(config.agvRows[0].stationIds.length, 0);
+  assert.equal(config.agvRows[0].agvType, 'AGV-A');
   workspace.undoCanvasEdit();
-  assert.equal(workspace.placedComponents.value.find(item => item.id === config.id).agvRows[0].stationId, station.id);
+  assert.equal(workspace.placedComponents.value.find(item => item.id === config.id).agvRows[0].stationIds[0], station.id);
+});
+
+test('group selection, movement, drill-down, tree, split and undo exclude paths and stations', async t => {
+  const w = loadComponent('WorkspaceLayout', {getComponentLabel: item => item.name},
+    'placedComponents,handleSelectComponents,selectedIds,selectedGroup,applyGroupAction,renameGroup,undoCanvasEdit,handleRemoveComponent,openGroupMenu,groupMenu,selectTreeMember,handleSelectComponent,designCanvas,pasteComponents');
+  const items = w.placedComponents.value;
+  items.push(buffer({id: 'a', x: -6, y: -3}), buffer({id: 'b', x: 2, y: 2, type: 'workstation'}),
+    {id: 'p', type: 'node', stationType: 'parking', x: 15, y: 15}, {id: 'l', type: 'connectionLine', fromId: 'a', toId: 'b'});
+  w.handleSelectComponents(['a', 'b', 'l', 'p']);
+  w.openGroupMenu({clientX: 20, clientY: 30});
+  assert.equal(w.groupMenu.value.x, 20);
+  w.applyGroupAction();
+  assert.equal(w.groupMenu.value, null);
+  assert.deepEqual([...w.selectedIds.value], ['a', 'b']);
+  assert.equal(items[2].groupId, undefined);
+  assert.equal(items[3].groupId, undefined);
+  w.renameGroup({value: '设备组 A'});
+  const sidebar = loadComponent('ResourceSidebar', {
+    menuControls, tabList: [], defineProps: () => ({placedComponents: items}),
+  }, 'treeData');
+  const branch = sidebar.treeData.value[0];
+  assert.equal(branch.name, '组群');
+  assert.equal(branch.types[0].name, '设备组 A');
+  assert.equal(branch.types[0].instances.length, 2);
+  w.selectTreeMember('b');
+  assert.deepEqual([...w.selectedIds.value], ['b']);
+  w.handleSelectComponent(null);
+  w.selectTreeMember('a');
+  assert.deepEqual([...w.selectedIds.value], ['a', 'b']);
+  const c = createCanvas(items.slice(0, 2));
+  t.after(() => c.dispose());
+  await c.api.handleMouseDown(c.pointer(-5, -2));
+  c.api.handleMouseUp();
+  assert.deepEqual(c.props.selectedIds.slice(), ['a', 'b']);
+  c.api.handleCanvasContextMenu({preventDefault() {}, clientX: 25, clientY: 30});
+  assert.equal(c.events.at(-1).type, 'group-menu');
+  await c.api.handleMouseDown(c.pointer(-5, -2));
+  c.api.handleMouseMove(c.pointer(-4, -2, {altKey: true}));
+  c.api.handleMouseUp();
+  near(items[0].x, -5);
+  near(items[1].x, 3);
+  await c.api.handleMouseDown(c.pointer(4, 3));
+  c.api.handleMouseUp();
+  assert.deepEqual([...c.props.selectedIds], ['b']);
+  w.applyGroupAction();
+  assert.equal(items[0].groupId, undefined);
+  w.undoCanvasEdit();
+  assert.equal(w.selectedGroup.value.name, '设备组 A');
+  w.designCanvas.value = {finishCanvasDrag() {}, prepareCopies: c.api.prepareCopies, revealCopies() {}};
+  w.pasteComponents(JSON.stringify(w.selectedGroup.value.members));
+  assert.equal(groupUtils.componentGroups(w.placedComponents.value).size, 2);
+  assert.notEqual(w.selectedGroup.value.id, w.placedComponents.value[0].groupId);
+  w.handleRemoveComponent('a');
+  assert.equal(w.placedComponents.value[0].groupId, undefined);
+});
+
+function flowFixture() {
+  const source = buffer({id: 'in', type: 'systemInput', x: -12, y: 0, agvPortsEnabled: true, conveyorPortsEnabled: true,
+    inputRuleRows: [{partType: 'A'}, {partType: 'B'}]});
+  const equipment = ['a','b','c'].map((id,i) => buffer({id, type: 'workstation', x: 0, y: i*6, groupId: 'g',
+    name: '设备' + id, groupName: '设备组', agvPortsEnabled: true, conveyorPortsEnabled: true}));
+  const output = buffer({id: 'out', type: 'systemOutput', x: 12, y: 0, conveyorPortsEnabled: true});
+  const belt = (fromId, toId) => ({id: fromId + toId, type: 'connectionLine', fromId, toId});
+  const node = {type: 'node', id: 'n', x: -4, y: 0};
+  const first = {id: 'p1', type: 'AGVpath', fromId: 'in', fromPort: 'agvUnloadPoint', toId: 'n',
+    travelDirection: 'forward', nodes: [{x: -10, y: 0}, {x: -4, y: 0}]};
+  const last = {id: 'p2', type: 'AGVpath', fromId: 'b', fromPort: 'agvLoadPoint', toId: 'n',
+    travelDirection: 'reverse', nodes: [{x: 0, y: 6}, {x: -4, y: 0}]};
+  return [source, ...equipment, output, belt('in','a'), belt('a','out'), belt('b','out'), node, first, last];
+}
+
+function branchingFlowFixture() {
+  return [...flowFixture(), buffer({type: 'systemOutput', id: 'out2', x: 12, y: 6, conveyorPortsEnabled: true}),
+    ...['a', 'b'].map(fromId => ({type: 'connectionLine', id: fromId + 'out2', fromId, toId: 'out2'}))];
+}
+
+test('only actual branches accept constraints, even when transfers use multiple paths', () => {
+  const model = flowFixture();
+  const part = registryApi.partOptions(model)[0];
+  const sources = () => Array.from(flowUtils.flowSources(flowUtils.buildFlowNetwork(model), part), scope => scope.id);
+  assert.deepEqual(sources(), ['in']);
+  model.at(-1).travelDirection = 'forward';
+  // 输入到 a 再到输出是单链，后续可达的输出不构成第二个直接下游。
+  assert.deepEqual(sources(), []);
+  model.at(-1).travelDirection = 'reverse';
+  model.at(-1).fromId = 'a';
+  assert.deepEqual(sources(), [], 'conveyor and AGV to the same destination count once');
+  model.push({id: 'double', type: 'connectionLine', fromId: 'in', toId: 'a'});
+  assert.deepEqual(sources(), []);
+  const net = flowUtils.buildFlowNetwork(model);
+  assert.deepEqual(Array.from(flowUtils.flowDestinations(net, 'in', [
+    {sourceId: 'in', mode: 'deny', targetIds: ['a']},
+  ]).allowed, target => target.id), ['a']);
+  model.push({id: 'other', type: 'connectionLine', fromId: 'in', toId: 'b'});
+  assert.deepEqual(sources(), ['in']);
+  model[0].unloadPointEnabled = false;
+  assert.deepEqual(sources(), [], 'one AGV destination needs no configuration');
+  model.push({...model.find(item => item.id === 'p2'), id: 'second-agv', fromId: 'b'});
+  assert.deepEqual(sources(), ['in']);
+});
+
+test('flow sources require both a branch and a matching output type on the same group member', () => {
+  const model = branchingFlowFixture();
+  const byId = id => model.find(item => item.id === id);
+  Object.assign(byId('a'), {type: 'assemblyWorkstation', assemblyRows: [
+    {partType: ' C ', components: [{partType: 'A'}, {partType: 'B'}]},
+  ]});
+  Object.assign(byId('b'), {type: 'disassemblyWorkstation', disassemblyRows: [
+    {partType: 'C', outputs: [{partType: 'A'}, {partType: ' B '}]},
+  ]});
+  Object.assign(byId('c'), {type: 'assemblyWorkstation', assemblyRows: [{partType: 'D'}]});
+  model.push({...byId('out2'), id: 'out3', y: 12},
+    {type: 'connectionLine', fromId: 'c', toId: 'out3'});
+  byId('bout2').toId = 'out3';
+  const item = vue.reactive({id: 'sheet', processFlows: []});
+  const ui = loadComponent('ProcessFlowProperties', {
+    defineProps: () => ({item, components: model}),
+    defineEmits: () => (_, changes) => Object.assign(item, changes),
+  }, 'sources,rows,selectedType,add,changeSource,nextSource');
+  const ids = entries => Array.from(entries, entry => entry.id);
+  assert.deepEqual(ids(ui.sources.value), []);
+  for (const type of ['A', 'B', 'C']) {
+    ui.selectedType.value = type;
+    const assembled = type === 'C';
+    assert.deepEqual(ids(ui.sources.value), assembled ? ['g', 'a'] : ['g', 'in', 'b']);
+    assert.deepEqual(ids(ui.sources.value[0].members), [assembled ? 'a' : 'b']);
+    ui.add();
+    assert.equal(ui.rows.value[0].sourceId, assembled ? 'a' : 'in');
+    ui.changeSource(0, 'g');
+    assert.deepEqual(ids(ui.rows.value[0].options), ['out', assembled ? 'out2' : 'out3']);
+  }
+  ui.selectedType.value = 'D';
+  assert.deepEqual(ids(ui.sources.value), [], 'only c produces D and it has just one successor');
+  assert.equal(ui.nextSource.value, undefined);
+  const plan = (partType, sourceId, target) => [{partType, rule: 'random', rows: [{sourceId, targetIds: [target]}]}];
+  assert.match(flowUtils.flowError(plan('A', 'a', 'out'), model), /无法流出/);
+  assert.match(flowUtils.flowError(plan('C', 'b', 'out'), model), /无法流出/);
+  assert.match(flowUtils.flowError(plan('C', 'g', 'out3'), model), /紧后控件/);
+  assert.equal(flowUtils.flowError(plan('C', 'g', 'out2'), model), '');
+  model.push({type: 'processSheet', processFlows: [...plan('C', 'g', 'out2'), ...plan('B', 'g', 'out3')]});
+  flowUtils.expandFlowGroup(model, 'g');
+  assert.deepEqual(Array.from(model.at(-1).processFlows, flow => flow.rows.map(row => row.sourceId).join()), ['a', 'b']);
+});
+
+test('Part2 from input 2 only branches at station 5 and reaches stations 6 to 9 through path nodes', () => {
+  const model = require('./twoLineScene.cjs')();
+  const item = vue.reactive({id: 'sheet', processFlows: []});
+  const components = vue.reactive(model);
+  const ui = loadComponent('ProcessFlowProperties', {
+    defineProps: () => ({item, components}),
+    defineEmits: () => (_, changes) => Object.assign(item, changes),
+  }, 'sources,rows,selectedType,add,changeSource,nextSource');
+  const ids = entries => Array.from(entries, entry => entry.id);
+  ui.selectedType.value = 'Part2';
+  assert.deepEqual(ids(ui.sources.value), ['s5']);
+  ui.add();
+  assert.equal(ui.rows.value[0].sourceId, 's5');
+  assert.deepEqual(ids(ui.rows.value[0].options), ['s6', 's7', 's8', 's9']);
+  ui.selectedType.value = 'Part1';
+  assert.deepEqual(ids(ui.sources.value), ['s3', 's4']);
+  ui.add();
+  assert.deepEqual(ids(ui.rows.value[0].options), ['s1', 's2']);
+  ui.changeSource(0, 's4');
+  assert.deepEqual(ids(ui.rows.value[0].options), ['out1', 'out2']);
+  ui.selectedType.value = 'Part2';
+  assert.deepEqual(ids(ui.sources.value), ['s5']);
+  assert.equal(ui.rows.value[0].sourceId, 's5');
+  assert.deepEqual(ids(ui.rows.value[0].options), ['s6', 's7', 's8', 's9']);
+  const upperRules = components.find(control => control.id === 'in1').inputRuleRows;
+  upperRules.push({partType: 'Part2', relativeWeight: 10});
+  assert.deepEqual(ids(ui.sources.value), ['s3', 's4', 's5']);
+  upperRules[1].relativeWeight = 0;
+  assert.deepEqual(ids(ui.sources.value), ['s5']);
+  const invalid = [{partType: 'Part2', rule: 'random', rows: [{sourceId: 's3', targetIds: ['s1']}]}];
+  assert.match(flowUtils.flowError(invalid, components), /无法流出/);
+  components.find(edge => edge.id === 'j1j2').travelDirection = 'reverse';
+  assert.deepEqual(ids(ui.rows.value[0].options), ['s6', 's7']);
+  components.find(edge => edge.id === 'in2s5').travelDirection = 'reverse';
+  assert.deepEqual(ids(ui.sources.value), []);
+  assert.equal(ui.nextSource.value, undefined);
+  const plan = [{partType: 'Part2', rule: 'random', rows: [{sourceId: 's5', targetIds: ['s6']}]}];
+  assert.match(flowUtils.flowError(plan, components), /无法流出/);
+  components.find(edge => edge.id === 'in2s5').travelDirection = 'bidirectional';
+  assert.deepEqual(ids(ui.sources.value), ['s5']);
+  assert.equal(flowUtils.flowError(plan, components), '');
+});
+
+test('flow sources keep connected devices and buffers but skip empty assembly and disassembly tables', () => {
+  const model = branchingFlowFixture();
+  const part = registryApi.partOptions(model)[0];
+  const sources = () => Array.from(flowUtils.flowSources(flowUtils.buildFlowNetwork(model), part), scope => scope.id);
+  model[1].type = 'assemblyWorkstation';
+  model[2].type = 'disassemblyWorkstation';
+  assert.deepEqual(sources(), ['in']);
+  model[1].type = 'parallelWorkstation';
+  model[2].type = 'buffer';
+  assert.deepEqual(sources(), ['g', 'in', 'a', 'b']);
+});
+
+test('flow sources follow an unchanged part across single exits and cycles but stop at conversions', () => {
+  const model = branchingFlowFixture();
+  const [input, a, b] = model;
+  input.inputRuleRows = [{partType: 'raw'}];
+  a.type = 'buffer';
+  b.type = 'parallelWorkstation';
+  const feeder = buffer({id: 'feed', type: 'workstation', x: -6, y: 0, conveyorPortsEnabled: true});
+  model.push(feeder, {type: 'connectionLine', fromId: 'feed', toId: 'a'},
+    {type: 'connectionLine', fromId: 'a', toId: 'feed'},
+    {type: 'connectionLine', fromId: 'b', toId: 'c'},
+    {type: 'connectionLine', fromId: 'c', toId: 'b'});
+  model.find(line => line.id === 'ina').toId = 'feed';
+  model.find(line => line.id === 'p2').travelDirection = 'forward';
+  const group = type => {
+    const part = registryApi.partOptions(model).find(entry => entry.partType === type);
+    const sources = flowUtils.flowSources(flowUtils.buildFlowNetwork(model), part);
+    return Array.from(sources.find(scope => scope.id === 'g')?.members ?? [], item => item.id);
+  };
+  assert.deepEqual(group('raw'), ['a'], 'a separate cycle cannot supply the same part');
+  feeder.type = 'assemblyWorkstation';
+  feeder.assemblyRows = [{partType: 'product', components: [{partType: 'raw'}]}];
+  assert.deepEqual(group('raw'), []);
+  assert.deepEqual(group('product'), ['a']);
+  feeder.type = 'disassemblyWorkstation';
+  feeder.disassemblyRows = [{partType: 'raw', outputs: [{partType: 'piece'}]}];
+  assert.deepEqual(group('raw'), []);
+  assert.deepEqual(group('piece'), ['a']);
+});
+
+test('process flow respects directed AGV segments, disabled ports, groups and conveyor direction', () => {
+  const model = flowFixture();
+  const {buildFlowNetwork,flowCandidates,flowError} = flowUtils;
+  const targets = () => flowCandidates(buildFlowNetwork(model), 'in', ['g','a']);
+  const initial = targets();
+  assert.deepEqual(Array.from(initial, entry => [entry.item.id, ...entry.methods]), [['a','传送带'],['b','AGV']]);
+  const flows = [{partType: 'A', rule: 'random', rows: [
+    {sourceId: 'in', targetIds: ['g']},
+  ]}];
+  assert.equal(flowError(flows, model), '');
+  assert.equal(flowCandidates(buildFlowNetwork(model), 'out', ['g']).length, 0);
+  model.push({id: 'also-belt', type: 'connectionLine', fromId: 'in', toId: 'b'});
+  const dual = targets();
+  assert.equal(dual.length, 2);
+  assert.deepEqual([...dual[1].methods], ['传送带', 'AGV']);
+  model.pop();
+  model.at(-1).travelDirection = 'forward';
+  assert.equal(targets().length, 1);
+  flows[0].rows[0].targetIds = ['b'];
+  assert.match(flowError(flows, model), /紧后控件不足两个/);
+  model.at(-1).travelDirection = 'bidirectional';
+  assert.equal(flowError(flows, model), '');
+  model[2].agvLoadPointEnabled = false;
+  assert.equal(targets().length, 1);
+  model[0].unloadPointEnabled = false;
+  assert.equal(targets().length, 0);
+});
+
+test('flow targets stop at the next control for belts, AGV transfers and cycles', () => {
+  const {buildFlowNetwork, flowTargets, flowDestinations, flowError} = flowUtils;
+  const model = flowFixture();
+  const next = id => Array.from(flowDestinations(buildFlowNetwork(model), id).allowed, entry => entry.id);
+  const options = () => {
+    const network = buildFlowNetwork(model);
+    return flowTargets(network, network.scopes.get('in'));
+  };
+  assert.deepEqual(next('in'), ['a', 'b']);
+  assert.deepEqual(next('a'), ['out']);
+  assert.deepEqual(next('b'), ['out']);
+  assert.deepEqual(next('out'), []);
+  assert.deepEqual(Array.from(options(), entry => entry.id), ['g', 'a', 'b']);
+  const row = {sourceId: 'in', mode: 'only', targetIds: ['out']};
+  const plan = [{partType: 'A', rule: 'nearest', rows: [row]}];
+  assert.match(flowError(plan, model), /紧后控件/);
+  model.splice(model.findIndex(item => item.id === 'aout'), 1);
+  assert.deepEqual(next('in'), ['a', 'b'], 'an AGV trip followed by a belt is two operations');
+  assert.match(flowError(plan, model), /紧后控件/);
+  const path = model.find(item => item.id === 'p2');
+  path.travelDirection = 'forward';
+  assert.deepEqual(next('in'), ['a']);
+  assert.match(flowError(plan, model), /紧后控件不足两个/);
+  path.travelDirection = 'bidirectional';
+  model.push({type: 'connectionLine', fromId: 'b', toId: 'a'}, {type: 'connectionLine', fromId: 'a', toId: 'b'});
+  assert.deepEqual(next('a'), ['b']);
+  assert.deepEqual(next('b'), ['out', 'a']);
+  assert.deepEqual(next('in'), ['a', 'b']);
+});
+
+test('AGV routes may cross stations but stop at the first production port even when shared', () => {
+  const model = flowFixture();
+  const b = model.find(item => item.id === 'b');
+  b.agvLoadPoint = b.agvUnloadPoint = {x: 0, y: 0};
+  const path = model.find(item => item.id === 'p2');
+  path.toId = 'n2';
+  model.push({type: 'node', id: 'n2', x: -3, y: 4},
+    {id: 'bridge', type: 'AGVpath', fromId: 'n', toId: 'n2', travelDirection: 'forward',
+      nodes: [{x: -4, y: 0}, {x: -3, y: 4}]},
+    {id: 'p3', type: 'AGVpath', fromId: 'b', fromPort: 'agvUnloadPoint', toId: 'c', toPort: 'agvLoadPoint',
+      travelDirection: 'forward', nodes: [{x: 0, y: 6}, {x: 0, y: 12}]});
+  const network = flowUtils.buildFlowNetwork(model);
+  assert.deepEqual([...network.routes.get('in').keys()], ['a', 'b']);
+  assert.deepEqual([...network.routes.get('b').keys()], ['out', 'c']);
+  const group = flowUtils.flowTargets(network, network.scopes.get('in')).find(target => target.id === 'g');
+  assert.deepEqual([...group.reachable], ['a', 'b']);
+  model.find(item => item.id === 'bridge').travelDirection = 'reverse';
+  assert.deepEqual([...flowUtils.buildFlowNetwork(model).routes.get('in').keys()], ['a']);
+});
+
+test('a rule can be saved, reopened and kept after clearing all constraints', () => {
+  const w = loadComponent('WorkspaceLayout', {getComponentLabel: item => item.name},
+    'placedComponents,openComponentProperties,closeComponentProperties,componentPropertiesDraft,componentPropertiesComponents,stageComponentProperties,applyComponentProperties');
+  w.placedComponents.value.push(...flowFixture(), buffer({id: 'sheet', type: 'processSheet', x: 25}));
+  w.openComponentProperties('sheet');
+  const ui = loadComponent('ProcessFlowProperties', {
+    defineProps: () => ({get item() {return w.componentPropertiesDraft.value;}, get components() {return w.componentPropertiesComponents.value;}}),
+    defineEmits: () => (_, changes) => w.stageComponentProperties({id: 'sheet', ...changes}),
+  }, 'flow,update,add,patch,remove,selectedType');
+  assert.equal(ui.flow.value.rows.length, 0);
+  ui.selectedType.value = 'A';
+  assert.equal(ui.flow.value.rows.length, 0);
+  ui.update({rule: 'preferAgv'});
+  assert.equal(w.applyComponentProperties().error, undefined);
+  w.closeComponentProperties();
+  w.openComponentProperties('sheet');
+  assert.equal(ui.flow.value.rule, 'preferAgv');
+  assert.equal(ui.flow.value.rows.length, 0);
+  ui.add();
+  ui.patch(0, {targetIds: ['a']});
+  assert.deepEqual([...ui.flow.value.rows[0].targetIds], ['a']);
+  ui.remove(0);
+  assert.equal(ui.flow.value.rows.length, 0);
+  assert.equal(ui.flow.value.rule, 'preferAgv');
+  ui.selectedType.value = 'B';
+  assert.equal(ui.flow.value.rule, 'roundRobin');
+});
+
+test('flow constraints restrict each origin independently, with exclusions taking precedence', () => {
+  const model = branchingFlowFixture();
+  const network = flowUtils.buildFlowNetwork(model);
+  const from = (source, ...rows) => flowUtils.flowDestinations(network, source, rows);
+  const ids = candidates => Array.from(candidates, entry => entry.id);
+  const legacy = {sourceId: 'in', targetIds: ['a']};
+  const groupOnly = {sourceId: 'in', mode: 'only', targetIds: ['g']};
+  const deny = {sourceId: 'in', mode: 'deny', targetIds: ['b']};
+  const groupBan = {sourceId: 'g', mode: 'deny', targetIds: ['out']};
+  assert.deepEqual(ids(from('in').allowed), ['a', 'b']);
+  assert.deepEqual(ids(from('in', legacy).allowed), ['a']);
+  assert.equal(from('in', legacy).excluded[0].reason, '不在指定范围内');
+  assert.deepEqual(ids(from('in', deny, groupOnly).allowed), ['a']);
+  assert.deepEqual(ids(from('in', groupOnly, deny).excluded), ['b']);
+  assert.equal(from('in', deny).excluded[0].reason, '禁止前往');
+  assert.deepEqual(ids(from('in', {...deny, targetIds: ['g']}).allowed), []);
+  assert.deepEqual(ids(from('a', groupBan).allowed), ['out2']);
+  assert.deepEqual(ids(from('b', groupBan).allowed), ['out2']);
+  assert.deepEqual(ids(from('in', groupBan).allowed), ['a', 'b']);
+  const flow = {partType: 'A', rule: 'roundRobin', rows: [groupOnly, deny, groupBan]};
+  assert.equal(flowUtils.flowError([flow], model), '');
+  assert.match(flowUtils.flowError([{...flow, rows: [legacy, groupOnly]}], model), /重复/);
+  model.push({type: 'processSheet', processFlows: [flow]});
+  flowUtils.expandFlowGroup(model, 'g');
+  const expanded = model.at(-1).processFlows[0].rows;
+  assert.deepEqual(ids(from('in', ...expanded).allowed), ['a']);
+  assert.deepEqual(ids(from('a', ...expanded).allowed), ['out2']);
+});
+
+test('target menu opens under its field, filters groups and stays open while selecting', () => {
+  const events = [];
+  const listeners = new Map();
+  let mount, cleanup, focused;
+  const anchor = {
+    getBoundingClientRect: () => ({left: 300, width: 310, top: 120, bottom: 152}),
+    focus: () => {focused = 'anchor';}, contains: target => target === anchor,
+  };
+  const a = {id: 'a'}, b = {id: 'b'};
+  const row = {targetIds: [], options: [
+    {id: 'g', label: '设备组', members: [a, b]}, {id: 'a', label: '设备 A', members: [a]},
+    {id: 'b', label: '设备 B', members: [b]}, {id: 'out', label: '出口', members: [{id: 'out'}]},
+  ]};
+  const ui = loadComponent('FlowTargetMenu', {
+    defineProps: () => ({row, anchor}), defineEmits: () => (...args) => events.push(args),
+    onMounted: fn => {mount = fn;}, onBeforeUnmount: fn => {cleanup = fn;},
+    window: {innerWidth: 1000, innerHeight: 700,
+      addEventListener: (type, fn) => listeners.set(type, fn),
+      removeEventListener: (type, fn) => {if (listeners.get(type) === fn) listeners.delete(type);}},
+  }, 'keyword,filtered,selectAll,position,finish,search,menu');
+  ui.search.value = {focus: () => {focused = 'search';}};
+  ui.menu.value = {contains: target => target === ui.search.value};
+  mount();
+  assert.equal(focused, 'search');
+  assert.equal(ui.position.value.left, '300px');
+  assert.equal(ui.position.value.width, '310px');
+  assert.equal(ui.position.value.top, '156px');
+  listeners.get('pointerdown')({target: ui.search.value});
+  listeners.get('scroll')({target: ui.search.value});
+  assert.equal(events.length, 0);
+  ui.selectAll();
+  assert.deepEqual([...events.pop()[1]], ['g', 'out']);
+  row.targetIds = ['g', 'out'];
+  ui.keyword.value = ' 设备 b ';
+  assert.equal(ui.filtered.value.length, 1);
+  ui.selectAll();
+  assert.deepEqual([...events.pop()[1]], ['b', 'out']);
+  listeners.get('pointerdown')({target: {}});
+  assert.deepEqual(events.pop(), ['close']);
+  ui.finish();
+  assert.equal(focused, 'anchor');
+  assert.deepEqual(events.pop(), ['close']);
+  cleanup();
+  assert.equal(listeners.size, 0);
+});
+
+test('process editor saves separate part rules, selects groups and undoes changes', () => {
+  const w = loadComponent('WorkspaceLayout', {getComponentLabel: item => item.name},
+    'placedComponents,openComponentProperties,componentPropertiesDraft,componentPropertiesComponents,stageComponentProperties,applyComponentProperties,undoCanvasEdit');
+  w.placedComponents.value.push(...branchingFlowFixture(), buffer({id: 'sheet', type: 'processSheet', x: 25}));
+  w.openComponentProperties('sheet');
+  const props = {get item() {return w.componentPropertiesDraft.value;}, get components() {return w.componentPropertiesComponents.value;}};
+  const ui = loadComponent('ProcessFlowProperties', {
+    getComponentLabel: item => item.name, defineProps: () => props,
+    defineEmits: () => (_, changes) => w.stageComponentProperties({id: 'sheet', ...changes}),
+  }, 'add,rows,toggle,selectedType,update,flow,patch,changeSource,remove,expanded,openTargets,closeTargets');
+  ui.selectedType.value = 'A';
+  ui.add();
+  assert.equal(ui.expanded.value, -1);
+  ui.openTargets(0, {});
+  assert.equal(ui.expanded.value, 0);
+  assert.equal(ui.rows.value[0].sourceId, 'in');
+  assert.match(w.applyComponentProperties().error, /请选择目标/);
+  const group = ui.rows.value[0].options.find(option => option.id === 'g');
+  assert.equal(group.reachable.size, 2);
+  ui.toggle(0, group, true);
+  assert.equal(ui.expanded.value, 0);
+  assert.match(ui.rows.value[0].names, /设备组/);
+  ui.closeTargets();
+  assert.equal(ui.expanded.value, -1);
+  ui.add();
+  ui.changeSource(1, 'in');
+  assert.equal(ui.expanded.value, -1);
+  assert.equal(ui.rows.value[1].mode, 'deny');
+  ui.toggle(1, ui.rows.value[1].options.find(option => option.id === 'a'), true);
+  const network = flowUtils.buildFlowNetwork(w.placedComponents.value);
+  const allowed = () => flowUtils.flowDestinations(network, 'in', ui.flow.value.rows).allowed;
+  assert.equal(allowed()[0].id, 'b');
+  ui.remove(1);
+  assert.equal(allowed().length, 2);
+  ui.add();
+  assert.equal(ui.rows.value[1].sourceId, 'g');
+  ui.toggle(1, ui.rows.value[1].options.find(option => option.id === 'out'), true);
+  ui.selectedType.value = 'B';
+  for (const rule of flowUtils.FLOW_RULES) {
+    ui.update({rule: rule.id});
+    assert.equal(ui.flow.value.rule, rule.id);
+  }
+  ui.update({rule: 'custom', customRule: '按批次分配'});
+  ui.add();
+  ui.toggle(0, ui.rows.value[0].options.find(option => option.id === 'a'), true);
+  ui.patch(0, {mode: 'deny'});
+  assert.equal(allowed()[0].id, 'b');
+  ui.selectedType.value = 'A';
+  assert.equal(allowed().length, 2);
+  assert.equal(ui.flow.value.rule, 'roundRobin');
+  assert.equal(w.applyComponentProperties().error, undefined);
+  const saved = w.placedComponents.value.at(-1).processFlows[1];
+  assert.equal(saved.rows[0].mode, 'deny');
+  assert.equal(saved.rule, 'custom');
+  assert.equal(saved.customRule, '按批次分配');
+  const split = JSON.parse(JSON.stringify(w.placedComponents.value));
+  flowUtils.expandFlowGroup(split, 'g');
+  groupUtils.detachGroup(split.filter(item => item.groupId === 'g'));
+  const afterSplit = split.at(-1).processFlows;
+  assert.equal(flowUtils.flowError(afterSplit, split), '');
+  assert.deepEqual([...afterSplit[0].rows[0].targetIds], ['a', 'b']);
+  assert.deepEqual(Array.from(afterSplit[0].rows, row => row.sourceId), ['in','a','b']);
+  w.undoCanvasEdit();
+  assert.equal(w.placedComponents.value.at(-1).processFlows, undefined);
 });
 
 test('the process sheet has a shaded rectangle and is unique when placed or pasted', async t => {
@@ -508,14 +1002,14 @@ test('the process sheet has a shaded rectangle and is unique when placed or past
   assert.equal(c.api.showCursor.value, false);
   await c.api.handleMouseDown(c.pointer(6, 0));
   assert.equal(c.props.placedComponents.length, 1);
-  assert.match(c.events.at(-1).value, /只能有一个工序表/);
+  assert.match(c.events.at(-1).value, /只能有一个工序流转控件/);
 
   const workspace = loadComponent('WorkspaceLayout', {}, 'placedComponents, handleComponentPlaced, designCanvas, pasteComponents, logs');
   workspace.handleComponentPlaced({...sheet});
   workspace.designCanvas.value = {finishCanvasDrag() {}, prepareCopies: c.api.prepareCopies, revealCopies() {}};
   workspace.pasteComponents(JSON.stringify([sheet]));
   assert.equal(workspace.placedComponents.value.length, 1);
-  assert.match(workspace.logs.value.at(-1), /只能有一个工序表/);
+  assert.match(workspace.logs.value.at(-1), /只能有一个工序流转控件/);
 });
 
 test('the AGV network includes enabled and shared ports and calculates shortest routes', () => {
@@ -548,14 +1042,37 @@ test('pasting an AGV configuration remaps copied stations and routes and skips a
   ]);
   workspace.pasteComponents(snapshot);
   const [, configuration, station, , route] = workspace.placedComponents.value;
-  assert.equal(configuration.agvRows[0].stationId, station.id);
+  assert.equal(configuration.agvRows[0].stationIds[0], station.id);
   assert.equal(configuration.agvCustomRoutes[0].fromId, station.id);
   assert.equal(configuration.agvCustomRoutes[0].pathIds[0], route.id);
 
   workspace.pasteComponents(snapshot);
   assert.equal(workspace.placedComponents.value.filter(item => item.type === 'AGVconfiguration').length, 1);
-  assert.match(workspace.logs.value.at(-1), /只能有一个 AGV 配置/);
+  assert.match(workspace.logs.value.at(-1), /只能有一个 AGV 系统/);
   c.dispose();
+});
+
+test('continuous placement repeats on left clicks until the configured modifier is released', async t => {
+  for (const hold of ['ctrlKey', 'shiftKey']) {
+    let done = 0;
+    const c = createCanvas([], () => { done++; });
+    t.after(() => c.dispose());
+    c.props.placementModifier = hold;
+    c.props.activeControl = {type: 'buffer', name: '缓冲区', icon: 'buffer.svg'};
+    await vue.nextTick();
+    for (const x of [-8, 0, 8]) {
+      await c.api.handleMouseDown(c.pointer(x, 0, {[hold]: true}));
+      c.api.handleMouseUp();
+    }
+    assert.deepEqual([...c.props.placedComponents.map(item => item.index)], [1, 2, 3]);
+    assert.equal(done, 0);
+    c.window.dispatchEvent(Object.assign(new Event('keyup'), {[hold]: true}));
+    assert.equal(done, 0);
+    c.window.dispatchEvent(Object.assign(new Event('keyup'), {[hold]: false}));
+    assert.equal(done, 1);
+    await c.api.handleMouseDown(c.pointer(16, 0));
+    assert.equal(done, 2);
+  }
 });
 
 test('canvas placement and dragging use the requested positions at distant coordinates', async t => {
@@ -1600,14 +2117,29 @@ test('AGV paths can be box selected in either drag direction only when the entir
   }
 });
 
-test('Shift-click accumulates and toggles objects and connection lines, and labels also support it', async (t) => {
+test('Ctrl-click adds a distant object and removes one object after box selection', async t => {
+  const c = createCanvas([buffer({id: 'a', x: -8, y: 0}), buffer({id: 'b', x: -3, y: 0}),
+    buffer({id: 'far', x: 8, y: 0})]);
+  t.after(() => c.dispose());
+  await c.api.handleMouseDown(c.pointer(-10, -2));
+  c.api.handleMouseMove(c.pointer(2, 5));
+  c.api.handleMouseUp();
+  assert.deepEqual([...c.props.selectedIds], ['a', 'b']);
+  for (const [x, expected] of [[9, ['a', 'b', 'far']], [-7, ['b', 'far']]]) {
+    await c.api.handleMouseDown(c.pointer(x, 1, {ctrlKey: true}));
+    c.api.handleMouseUp();
+    assert.deepEqual([...c.props.selectedIds], expected);
+  }
+});
+
+for (const modifier of ['shiftKey', 'ctrlKey']) test(modifier + '-click accumulates and toggles objects and connection lines, and labels also support it', async (t) => {
   const c = createCanvas([
     buffer({ x: -6, y: -3 }), buffer({ id: 'second', x: 2, y: 2 }),
     { id: 'line', type: 'connectionLine', fromId: 'component-1', toId: 'second' },
   ]); t.after(() => c.dispose());
   const before = JSON.stringify(c.props.placedComponents);
-  const click = async (x, y, shiftKey = true) => {
-    await c.api.handleMouseDown(c.pointer(x, y, { shiftKey }));
+  const click = async (x, y, enabled = true) => {
+    await c.api.handleMouseDown(c.pointer(x, y, { [modifier]: enabled }));
     c.api.handleMouseUp();
   };
   await click(-4.5, -1.5);
@@ -1766,14 +2298,14 @@ function loadComponent(name, bindings, exposed) {
     ...componentAppearance,
     singleInstanceMessages,
 
-    ...componentPorts, ...agvConfigurationUtils, ...agvNetworkUtils,
+    ...componentPorts, ...agvConfigurationUtils, ...agvNetworkUtils, ...groupUtils, ...flowUtils,
     ...registryApi, ...inputRules, ...workstationProperties, ...connectionGeometry,
     createBootstrapTooltipDirective: () => ({}),
     AssemblyBufferProperties: {}, AssemblyTableProperties: {}, DisassemblyTableProperties: {},
     ...vue, onMounted() {}, onUnmounted() {}, onBeforeUnmount() {}, defineExpose() {},
     defineOptions() {}, useId: () => 'test-dialog', window: {innerWidth: 1440, innerHeight: 900},
     systemInputIcon: '',
-    defineProps: () => ({}), defineEmits: () => () => {}, ...bindings,
+    defineProps: () => name === 'WorkspaceLayout' ? {active: true} : {}, defineEmits: () => () => {}, ...bindings,
   });
 }
 
@@ -2643,7 +3175,7 @@ test('pasted stations fill subtype gaps and internal paths follow the copied end
 test('Ctrl+Z undoes the last canvas edit while leaving editable controls to handle their own undo', () => {
   const workspace = loadComponent('WorkspaceLayout', {}, 'placedComponents, handleComponentPlaced, undoCanvasEdit');
   const target = Object.assign(new EventTarget(), {document: {activeElement: null}, localStorage: {
-    getItem: () => '{"repeat-last-tool":{"button":4}}',
+    getItem: () => '{"copy-components":{"button":4}}',
   }});
   let mount;
   let unmount;
@@ -2651,12 +3183,12 @@ test('Ctrl+Z undoes the last canvas edit while leaving editable controls to hand
     ...shortcuts, window: target,
     onMounted: callback => { mount = callback; },
     onBeforeUnmount: callback => { unmount = callback; },
-  }, 'workspaceLayoutRef, activeShortcutBindings');
-  app.workspaceLayoutRef.value = workspace;
+  }, 'workspaceRefs, activeShortcutBindings');
+  app.workspaceRefs.set(1, workspace);
   workspace.handleComponentPlaced(buffer({id: 'first'}));
   workspace.handleComponentPlaced(buffer({id: 'second', x: 15}));
   mount();
-  assert.equal(app.activeShortcutBindings.value['repeat-last-tool'].button, 4);
+  assert.equal(app.activeShortcutBindings.value['copy-components'].button, 4);
   assert.equal(shortcuts.formatShortcutBinding(app.activeShortcutBindings.value['undo-canvas-edit']), 'Ctrl + Z');
 
   const press = (modifiers = {}) => {
@@ -2718,80 +3250,6 @@ test('canvas undo groups pointer moves and restores a batch deletion with its co
   assert.deepEqual(Array.from(workspace.selectedIds.value), ['a', 'b']);
 });
 
-test('the back mouse button restores a finished tool and leaves an active drawing alone', async (t) => {
-  const {tabList, menuControls} = loadExports('config/controlMenuData.js', 'tabList,menuControls');
-  const target = Object.assign(new EventTarget(), {document: {activeElement: null}});
-  let mount;
-  let unmount;
-  const app = loadComponent('../App', {
-    ...shortcuts, window: target,
-    onMounted: callback => { mount = callback; },
-    onBeforeUnmount: callback => { unmount = callback; },
-  }, 'workspaceLayoutRef, toolbarRef, handleControlChange, handlePlacementDone');
-  const canvas = createCanvas([
-    buffer({id: 'a', x: 3, y: -1}),
-    buffer({id: 'b', x: 9, y: -1}),
-    buffer({id: 'c', x: 15, y: -1}),
-  ], app.handlePlacementDone);
-  t.after(() => canvas.dispose());
-  app.workspaceLayoutRef.value = {handleControlChange: control => { canvas.props.activeControl = control; }};
-  const panel = loadComponent('TopToolbar', {
-    tabList, menuControls,
-    defineEmits: () => (_, control) => app.handleControlChange(control),
-  }, 'handleClickControl, handleTabClick, resetToSelect, repeatLastTool, activeKey, activeControlInfo');
-  app.toolbarRef.value = panel;
-  mount();
-
-  const mouse = (type, button = 3, buttons = type === 'mousedown' ? 8 : 0) => {
-    const event = Object.assign(new Event(type, {cancelable: true}), {button, buttons});
-    target.dispatchEvent(event);
-    return event.defaultPrevented;
-  };
-  const click = async (x) => {
-    const event = canvas.pointer(x, 0);
-    await canvas.api.handleMouseDown(event);
-    canvas.api.handleMouseUp(event);
-  };
-  assert.equal(mouse('mousedown'), true);
-  assert.equal(panel.activeControlInfo.value.type, 'select');
-  panel.handleClickControl(menuControls.commonControl.find(item => item.type === 'connectionLine'));
-  await vue.nextTick();
-  await click(4.5);
-  assert.equal(mouse('mousedown'), true);
-  await click(10.5);
-  await vue.nextTick();
-  assert.equal(panel.activeControlInfo.value.type, 'select');
-  assert.ok(canvas.props.placedComponents.some(item => item.type === 'connectionLine' && item.fromId === 'a' && item.toId === 'b'));
-  canvas.props.selectedId = 'b';
-  assert.equal(mouse('mouseup'), true);
-  assert.equal(mouse('auxclick'), true);
-  assert.equal(panel.activeControlInfo.value.type, 'select');
-  assert.equal(mouse('mousedown', 4, 16), false);
-  assert.equal(mouse('mousedown', 3, 9), true);
-  assert.equal(panel.activeControlInfo.value.type, 'select');
-  target.document.activeElement = {closest: () => true};
-  mouse('mousedown');
-  assert.equal(panel.activeControlInfo.value.type, 'select');
-  target.document.activeElement = null;
-  mouse('mousedown');
-  await vue.nextTick();
-  assert.equal(panel.activeControlInfo.value.type, 'connectionLine');
-  await click(10.5);
-  await click(16.5);
-  assert.ok(canvas.props.placedComponents.some(item => item.type === 'connectionLine' && item.fromId === 'b' && item.toId === 'c'));
-
-  panel.handleTabClick(tabList.find(tab => tab.id === 'logistics'));
-  panel.handleClickControl(menuControls.logistics.find(item => item.type === 'AGVpath'));
-  panel.handleTabClick(tabList[0]);
-  mouse('mousedown');
-  assert.equal(panel.activeKey.value, 'logistics');
-  assert.equal(panel.activeControlInfo.value.type, 'AGVpath');
-  panel.resetToSelect();
-  unmount();
-  assert.equal(mouse('mousedown'), false);
-  assert.equal(panel.activeControlInfo.value.type, 'select');
-});
-
 test('Ctrl+A selects all model objects or the active console tab according to the focused panel', (t) => {
   const workspace = loadComponent('WorkspaceLayout', {getComponentLabel: item => item.id},
     'placedComponents, selectedIds, consolePanel, canSelectAll, selectAll, handleSelectComponent, handleKeyDown, undoCanvasEdit');
@@ -2833,8 +3291,8 @@ test('Ctrl+A selects all model objects or the active console tab according to th
     ...shortcuts, window: target,
     onMounted: callback => { mount = callback; },
     onBeforeUnmount: callback => { unmount = callback; },
-  }, 'workspaceLayoutRef');
-  app.workspaceLayoutRef.value = workspace;
+  }, 'workspaceRefs');
+  app.workspaceRefs.set(1, workspace);
   mount();
   t.after(unmount);
   const ctrlA = () => {
@@ -2927,15 +3385,13 @@ test('shortcut settings record a draft, rebind on save and load the preference a
       ...shortcuts, window: target,
       onMounted: callback => { mount = callback; },
       onBeforeUnmount: callback => { unmount = callback; },
-    }, 'toolbarRef, activeShortcutBindings, showShortcutSettings, handleMenuAction, saveShortcutSettings');
-    app.toolbarRef.value = {repeatLastTool: () => { executions++; }};
+    }, 'workspaceRefs, activeShortcutBindings, showShortcutSettings, openShortcutSettings, saveShortcutSettings');
+    app.workspaceRefs.set(1, {canCopyComponents: () => true, copyComponents: () => { executions++; }});
     mount();
     return {app, unmount};
   };
   const {app, unmount} = createApp();
-  const {topBarMenus} = loadExports('config/topBarMenuData.js', 'topBarMenus');
-  const menuItem = topBarMenus.find(menu => menu.id === 'start').items.find(item => item.label === '快捷键设置');
-  app.handleMenuAction(menuItem.id);
+  app.openShortcutSettings();
   assert.equal(app.showShortcutSettings.value, true);
   let emitted;
   const settings = loadComponent('Dialog', {
@@ -2947,25 +3403,30 @@ test('shortcut settings record a draft, rebind on save and load the preference a
     target.dispatchEvent(event);
     return event.defaultPrevented;
   };
-  const command = 'repeat-last-tool';
-  const back = {button: 3, buttons: 8};
+  const placement = 'continuous-placement';
+  assert.equal(shortcuts.formatShortcutBinding(settings.draft.value[placement]), 'Ctrl + 鼠标左键');
+  settings.toggleRecording(placement);
+  settings.recordKey({key: 'Shift', preventDefault() {}});
+  assert.equal(settings.draft.value[placement].hold, 'shiftKey');
+  const command = 'copy-components';
+  const defaultCopy = {key: 'c', ctrlKey: true};
   const forward = {button: 4, buttons: 16};
   settings.toggleRecording(command);
   settings.recordMouse({...forward, preventDefault() {}});
   assert.equal(settings.draft.value[command].button, 4);
-  assert.equal(app.activeShortcutBindings.value[command].button, 3);
+  assert.equal(app.activeShortcutBindings.value[command].key, 'c');
   settings.toggleRecording(command);
   settings.recordKey({key: 'R', ctrlKey: true, shiftKey: true, preventDefault() {}});
   assert.equal(shortcuts.formatShortcutBinding(settings.draft.value[command]), 'Ctrl + Shift + R');
   target.document.activeElement = {closest: selector => selector.includes('dialog')};
-  send('mousedown', back);
+  send('keydown', defaultCopy);
   assert.equal(executions, 0);
   target.document.activeElement = null;
-  assert.equal(send('mousedown', back), true);
+  assert.equal(send('keydown', defaultCopy), true);
   assert.equal(executions, 1);
   app.saveShortcutSettings(settings.draft.value);
   assert.equal(app.showShortcutSettings.value, false);
-  assert.equal(send('mousedown', back), false);
+  assert.equal(send('keydown', defaultCopy), false);
   assert.equal(send('keydown', {key: 'R', ctrlKey: true}), false);
   const combination = {key: 'R', ctrlKey: true, shiftKey: true};
   assert.equal(send('keydown', combination), true);
@@ -2974,6 +3435,7 @@ test('shortcut settings record a draft, rebind on save and load the preference a
   unmount();
 
   const restarted = createApp();
+  assert.equal(restarted.app.activeShortcutBindings.value[placement].hold, 'shiftKey');
   assert.equal(restarted.app.activeShortcutBindings.value[command].key, 'r');
   send('keydown', combination);
   assert.equal(executions, 3);
@@ -2986,7 +3448,7 @@ test('shortcut settings record a draft, rebind on save and load the preference a
   settings.restoreDefaults();
   restarted.app.saveShortcutSettings(settings.draft.value);
   assert.equal(send('keydown', combination), false);
-  assert.equal(send('mousedown', back), true);
+  assert.equal(send('keydown', defaultCopy), true);
   assert.equal(executions, 4);
   restarted.unmount();
 });

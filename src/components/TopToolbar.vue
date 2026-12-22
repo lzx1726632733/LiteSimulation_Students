@@ -44,7 +44,6 @@ const activeKey = ref(tabList[0].id);
 const firstControl = menuControls[tabList[0].id]?.[0];
 const defaultControlId = firstControl ? `${tabList[0].id}-${firstControl.id}` : null;
 const activeControlId = ref(defaultControlId);
-let lastTool = null;
 
 // 计算当前激活控件的完整信息
 const activeControlInfo = computed(() => {
@@ -84,7 +83,6 @@ const handleTabClick = (tab) => {
 const handleClickControl = (item) => {
     // 设置当前激活的控件，组合 tab 和 控件 id
     activeControlId.value = `${activeKey.value}-${item.id}`;
-    if (item.type !== 'select') lastTool = {tabId: activeKey.value, id: activeControlId.value};
 };
 
 // 重置为默认的"选择"控件（供父组件调用）
@@ -92,14 +90,7 @@ const resetToSelect = () => {
     activeControlId.value = defaultControlId;
 };
 
-const repeatLastTool = () => {
-    if (!lastTool || activeControlId.value !== defaultControlId) return false;
-    activeKey.value = lastTool.tabId;
-    activeControlId.value = lastTool.id;
-    return true;
-};
-
-defineExpose({ resetToSelect, repeatLastTool });
+defineExpose({ resetToSelect });
 
 </script>
 

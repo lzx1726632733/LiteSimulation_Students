@@ -7,7 +7,9 @@
                 :placedComponents="placedComponents"
                 :selectedId="selectedId"
                 :selectedIds="selectedIds"
-                @select-component="handleSelectComponent"
+                @select-component="selectTreeMember"
+                @select-components="handleSelectComponents"
+                @group-menu="openGroupMenu"
                 @toggle-component-selection="handleToggleComponentSelection"
                 @focus-component="handleTreeFocusComponent"
                 @remove-component="handleRemoveComponent"
@@ -44,6 +46,7 @@
             <div class="canvas-panel panel-box" data-workspace-panel="canvas"
                  role="region" aria-label="画布" tabindex="-1" @pointerdown="focusPanel">
                 <DesignCanvas
+                    :placement-modifier="placementModifier"
                     :active="active"
                     ref="designCanvas"
                     :activeControl="activeControl"  tips="父组件调用子组件时顺便传参"
@@ -59,6 +62,7 @@
                     @component-placed="handleComponentPlaced"
                     @select-component="handleSelectComponent"
                     @select-components="handleSelectComponents"
+                    @group-menu="openGroupMenu"
                     @canvas-drag-start="beginCanvasEdit"
                     @canvas-drag-end="endCanvasEdit"
                     @update-component-position="handleUpdateComponentPosition"
@@ -96,7 +100,15 @@
         <!-- 右侧属性面板 -->
         <div class="right-panel panel-box" :style="{ width: rightPanelWidth + 'px' }"
              data-workspace-panel="properties" role="region" aria-label="属性面板" tabindex="0" @pointerdown="focusPanel">
-            <PropertyPanel
+            <div v-if="selectedGroup" class="group-panel">
+                <strong>组群属性</strong>
+                <label>名称 <input :key="selectedGroup.id" :value="selectedGroup.name" maxlength="40"
+                    @keydown.enter.prevent="$event.target.blur()" @change="renameGroup($event.target)"/></label>
+                <span>组内控件（{{ selectedGroup.members.length }}）</span>
+                <button v-for="member in selectedGroup.members" :key="member.id" type="button"
+                        @click="handleSelectComponent(member.id)">{{ getComponentLabel(member) }}</button>
+            </div>
+            <PropertyPanel v-else
                 :selectedItem="selectedComponent"
                 :placedComponents="placedComponents"
                 @update-component-properties="handleUpdateComponentProperties"
@@ -104,6 +116,10 @@
                 @open-dialog="openDialog"
                 @open-component-properties="openComponentProperties"
             />
+        </div>
+        <div v-if="groupMenu && currentGroupAction" class="group-menu" role="menu"
+             :style="{left: groupMenu.x + 'px', top: groupMenu.y + 'px'}" @pointerdown.stop @contextmenu.prevent>
+            <button type="button" role="menuitem" @click="applyGroupAction">{{ currentGroupAction.label }}</button>
         </div>
     </div>
     <ComponentPropertiesDialog v-if="active && componentPropertiesDraft" ref="componentPropertiesDialog"
@@ -127,6 +143,8 @@
 </template>
 
 <script setup>
+import {expandFlowGroup, flowError} from '../utils/processFlow.js'
+import {componentGroups, detachGroup, groupAction, makeGroup} from '../utils/componentGroups.js'
 import {supportsPropertyDialog} from '../config/properties/index.js';
 import {ref, computed, watch, onMounted, onBeforeUnmount} from 'vue'
 import ResourceSidebar from './ResourceSidebar.vue'
@@ -154,7 +172,7 @@ import {WORKSTATION_PROPERTY_DEFAULTS, PARALLEL_WORKSTATION_PROPERTY_DEFAULTS, i
 import {fitComponentPorts, formatAgvEndpointLabel, getAgvEndpointPosition, getLocalComponentPorts, resolveAgvPortKey, setComponentPortOffset, setComponentPortsEnabled} from '../utils/componentPorts.js'
 import {DEFAULT_WORKPIECE_SPEED, getConnectionGeometry, getConnectionSegmentMove, getEditableRouteGeometry} from '../utils/connectionLine.js'
 import {distanceToCollisionFootprint, getCollisionFootprint, hasComponentCollision, hasTriangleVertexSweepCollision, resolveComponentDrag} from '../utils/componentCollision.js'
-import {AGV_CONFIGURATION_TYPE, AGV_COUNT_PER_STATION, canParkAgv,
+import {AGV_CONFIGURATION_TYPE, normalizeAgvRow, canParkAgv,
     createAgvRow, findAgvConfiguration, getAgvRowsError, isAgvParkingStation, isValidAgvRange} from '../utils/agvConfiguration.js'
 import {getAgvEndpointId, getAgvNetwork, getCustomAgvRouteLength, getCustomAgvRoutesError, getWarehouseTrackId} from '../utils/agvNetwork.js'
 import {getLocalTriangleVertices, getTriangleChanges, getTriangleVertices, orientTriangle, TRIANGULAR_OBSTACLE_TYPE} from '../utils/triangleObstacle.js'
@@ -166,7 +184,7 @@ import {getWarehouseLayout, getWarehouseSettings, getWarehouseStockError, storeW
 const WALL_ROUTE_ERROR = '传送带或 AGV 路径不能穿过实体墙。'
 
 const vBootstrapTooltip = createBootstrapTooltipDirective()
-const props = defineProps({active: {type: Boolean, default: true}})
+const props = defineProps({active: {type: Boolean, default: true}, placementModifier: String})
 
 // 定义 emit
 const emit = defineEmits(['placement-done'])
@@ -287,18 +305,20 @@ function updateStationProperties(target, {stationType, liftTime}) {
 function clearAgvParkingAssignment(stationId) {
     const configuration = findAgvConfiguration(placedComponents.value)
     if (!configuration) return
-    if (configuration.agvRows?.some(row => row.stationId === stationId)) {
-        configuration.agvRows = configuration.agvRows.filter(row => row.stationId !== stationId)
+    function clearAssignment(target) {
+        if (!target.agvRows?.some(row => normalizeAgvRow(row).stationIds.includes(stationId))) return
+        target.agvRows = target.agvRows.map(row => {
+            const vehicle = normalizeAgvRow(row)
+            return {...vehicle, stationIds: vehicle.stationIds.filter(id => id !== stationId)}
+        })
     }
-    if (componentPropertiesId.value === configuration.id && componentPropertiesChanges.value.agvRows) {
-        componentPropertiesChanges.value.agvRows = componentPropertiesChanges.value.agvRows
-            .filter(row => row.stationId !== stationId)
-    }
+    clearAssignment(configuration)
+    if (componentPropertiesId.value === configuration.id) clearAssignment(componentPropertiesChanges.value)
 }
 
 function parkingSpaceError(proposed) {
     if (!isAgvParkingStation(proposed)) return ''
-    const assignment = findAgvConfiguration(placedComponents.value)?.agvRows?.find(row => row.stationId === proposed.id)
+    const assignment = findAgvConfiguration(placedComponents.value)?.agvRows?.find(row => normalizeAgvRow(row).stationIds.includes(proposed.id))
     return assignment && !canParkAgv(proposed, assignment) ? '停靠站点的新尺寸或轮廓放不下已配置的 AGV。' : ''
 }
 
@@ -309,7 +329,7 @@ function applyAgvConfigurationProperties(target, {agvRangeEnabled, agvRange, agv
     }
     if (target.agvRangeEnabled && isValidAgvRange(agvRange)) target.agvRange = agvRange
     if (Array.isArray(agvRows)) target.agvRows = agvRows.map(row => ({
-        ...row, count: AGV_COUNT_PER_STATION,
+        ...normalizeAgvRow(row),
         emptyAcceleration: row.emptyAcceleration ?? 0, loadedAcceleration: row.loadedAcceleration ?? 0,
         loadTime: row.loadTime ?? 0, unloadTime: row.unloadTime ?? 0,
     }))
@@ -402,6 +422,7 @@ function stageComponentProperties({id, ...properties}) {
     const draft = {...componentPropertiesDraft.value}
     applyProductionProperties(draft, properties)
     if (properties.lockedEdges) draft.lockedEdges = properties.lockedEdges
+    if (item.type === 'processSheet' && Array.isArray(properties.processFlows)) draft.processFlows = properties.processFlows
     if (item.type === AGV_CONFIGURATION_TYPE) applyAgvConfigurationProperties(draft, properties)
     if (item.type === 'AGVpath' || item.type === 'connectionLine') {
         const conveyor = item.type === 'connectionLine'
@@ -501,6 +522,10 @@ const applyComponentProperties = recordCanvasEdit(() => {
     if (activeDialog.value?.componentDraft) return {error: '请先完成或关闭当前子窗口。'}
     if (hasBasicPropertyChanges.value) {
         const changes = componentPropertiesChanges.value
+        if (item.type === 'processSheet' && changes.processFlows) {
+            const error = flowError(changes.processFlows, placedComponents.value)
+            if (error) return {error, tab: 'flow'}
+        }
         if (item.type === AGV_CONFIGURATION_TYPE) {
             if (changes.agvRows) {
                 const error = getAgvRowsError(changes.agvRows, placedComponents.value)
@@ -623,6 +648,70 @@ const selectedIds = ref([])
 const designCanvas = ref(null)
 const consolePanel = ref(null)
 
+const groupMenu = ref(null)
+const currentGroupAction = computed(() => groupAction(placedComponents.value, selectedIds.value))
+const selectedGroup = computed(() => {
+    const action = currentGroupAction.value
+    if (action?.kind !== 'split') return null
+    const [first] = action.members
+    return {id: first.groupId, name: first.groupName, members: action.members}
+})
+
+function closeGroupMenu() {
+    groupMenu.value = null
+}
+
+function openGroupMenu({clientX, clientY, ids}) {
+    if (ids) handleSelectComponents(ids)
+    if (!currentGroupAction.value) return
+    groupMenu.value = {
+        x: Math.max(0, Math.min(clientX, window.innerWidth - 240)),
+        y: Math.max(0, Math.min(clientY, window.innerHeight - 52)),
+    }
+}
+
+let groupSerial = 0
+function nextGroupId() {
+    do { groupSerial++ } while (placedComponents.value.some(item => item.groupId === 'group-' + groupSerial))
+    return 'group-' + groupSerial
+}
+
+const applyGroupAction = recordCanvasEdit(() => {
+    closeGroupMenu()
+    const action = currentGroupAction.value
+    if (!action) return
+    const {members} = action
+    if (action.kind === 'merge') {
+        const name = makeGroup(members, placedComponents.value, nextGroupId())
+        handleSelectComponents(members.map(item => item.id))
+        handleAddLog('已合并为' + name + '，共 ' + members.length + ' 个控件。')
+    } else {
+        handleAddLog('已解散' + members[0].groupName + '。')
+        expandFlowGroup(placedComponents.value, members[0].groupId)
+        detachGroup(members)
+    }
+})
+
+const renameGroup = recordCanvasEdit(input => {
+    const group = selectedGroup.value
+    if (!group) return
+    const name = input.value.trim()
+    if (!name || placedComponents.value.some(item => item.groupId !== group.id && item.groupName === name)) {
+        input.value = group.name
+        handleAddLog('组群名称不能为空或与其他组群重名。')
+        return
+    }
+    for (const member of group.members) member.groupName = name
+    input.value = name
+})
+
+function selectTreeMember(id) {
+    const member = placedComponents.value.find(item => item.id === id)
+    if (member?.groupId && selectedGroup.value?.id !== member.groupId && !selectedIds.value.includes(id)) {
+        handleSelectComponents(placedComponents.value.filter(item => item.groupId === member.groupId).map(item => item.id))
+    } else handleSelectComponent(id)
+}
+
 function focusPanel(event) {
     const panel = event.currentTarget
     if (event.target.closest('[tabindex], button, input, select, textarea, a[href], [contenteditable]') === panel) {
@@ -663,14 +752,18 @@ const insertCopies = recordCanvasEdit(items => {
 })
 
 function remapAgvConfigurationCopy(configuration, copiesBySourceId) {
-    const rows = new Map()
-    for (const row of configuration.agvRows ?? []) {
-        const station = copiesBySourceId.get(row.stationId)
-        if (!station || rows.has(station.id)) continue
-        const updated = {...createAgvRow(), ...row, stationId: station.id, count: AGV_COUNT_PER_STATION}
-        if (!getAgvRowsError([updated], [station])) rows.set(station.id, updated)
-    }
-    configuration.agvRows = [...rows.values()]
+    const used = new Set()
+    configuration.agvRows = (configuration.agvRows ?? []).map(row => {
+        const vehicle = normalizeAgvRow(row)
+        const updated = {...createAgvRow(), ...vehicle, stationIds: []}
+        for (const id of vehicle.stationIds) {
+            const station = copiesBySourceId.get(id)
+            if (!station || used.has(station.id) || !canParkAgv(station, updated)) continue
+            updated.stationIds.push(station.id)
+            used.add(station.id)
+        }
+        return updated
+    })
 
     if (!configuration.agvCustomRoutes?.length) return
     const sourceIds = new Map([...copiesBySourceId].map(([sourceId, item]) => [item.id, sourceId]))
@@ -706,6 +799,27 @@ function pasteComponents(snapshot) {
     if (!items.length) return
     const sourceIds = items.map(item => item.id)
     const copies = canvas.prepareCopies(items, placedComponents.value)
+    const groupIds = new Map()
+    for (const group of componentGroups(copies).values()) {
+        detachGroup(group.members)
+        if (group.members.length < 2) continue
+        const id = nextGroupId()
+        makeGroup(group.members, [...placedComponents.value, ...copies], id)
+        groupIds.set(group.id, id)
+    }
+    const sheet = copies.find(item => item.type === 'processSheet')
+    if (sheet?.processFlows) {
+        const ids = new Map(sourceIds.map((source, index) => [source, copies[index].id]))
+        const remap = id => groupIds.get(id) ?? ids.get(id)
+        sheet.processFlows = sheet.processFlows.map(flow => ({
+            ...flow,
+            rows: flow.rows.map(row => ({
+                ...row,
+                sourceId: remap(row.sourceId),
+                targetIds: row.targetIds.map(remap).filter(Boolean),
+            })).filter(row => row.sourceId && row.targetIds.length),
+        }))
+    }
     const configuration = findAgvConfiguration(copies)
     if (configuration) remapAgvConfigurationCopy(configuration, new Map(copies.map((item, i) => [sourceIds[i], item])))
     if (!routeChangesAreClear(copies, true)) return
@@ -1281,6 +1395,13 @@ const handleRemoveComponent = recordCanvasEdit((id) => {
         (item) => !removedIds.has(item.id)
     )
 
+    if (target.groupId) {
+        const remaining = placedComponents.value.filter(item => item.groupId === target.groupId)
+        if (remaining.length === 1) {
+            expandFlowGroup(placedComponents.value, target.groupId)
+            detachGroup(remaining)
+        }
+    }
     // 清理被删除及连带删除的选中项。
     handleSelectComponents(selectedIds.value.filter((selected) => !removedIds.has(selected)))
 
@@ -1310,6 +1431,7 @@ const removeSelectedComponents = recordCanvasEdit(() => {
 // 键盘删除：选中控件后按 Delete 删除该控件
 const handleKeyDown = (e) => {
     if (!props.active) return
+    if (e.key === 'Escape') closeGroupMenu()
     if (e.key !== 'Delete') return
 
     // 正在输入框中编辑时不触发删除
@@ -1388,12 +1510,16 @@ const handleMouseUp = () => {
 }
 
 onMounted(() => {
+    window.addEventListener('pointerdown', closeGroupMenu)
+    window.addEventListener('blur', closeGroupMenu)
     window.addEventListener('keydown', handleKeyDown)
     window.addEventListener('mousemove', handleMouseMove)
     window.addEventListener('mouseup', handleMouseUp)
 })
 
 onBeforeUnmount(() => {
+    window.removeEventListener('pointerdown', closeGroupMenu)
+    window.removeEventListener('blur', closeGroupMenu)
     window.removeEventListener('keydown', handleKeyDown)
     window.removeEventListener('mousemove', handleMouseMove)
     window.removeEventListener('mouseup', handleMouseUp)
@@ -1414,6 +1540,15 @@ defineExpose({
 </script>
 
 <style scoped>
+.group-menu { position: fixed; z-index: 1200; padding: 4px; border: 1px solid #cbd5e1; border-radius: 6px; background: white; box-shadow: 0 4px 14px #0f172a24; }
+.group-menu button, .group-panel button { display: block; width: 100%; padding: 7px 12px; border: 0; border-radius: 4px; text-align: left; background: #fff; color: #1e293b; font-size: 13px; cursor: pointer; }
+.group-menu button { min-width: 144px; }
+.group-menu button:hover, .group-panel button:hover { background: #eaf2ff; color: #165cc7; }
+.group-panel { padding: 16px; display: flex; flex-direction: column; gap: 6px; overflow: auto; height: 100%; font-size: 13px; }
+.group-panel label { display: flex; align-items: center; gap: 8px; margin: 10px 0; }
+.group-panel input { flex: 1; min-width: 0; border: 1px solid #cbd5e1; padding: 5px; border-radius: 4px; }
+.group-panel span { color: #64748b; }
+
 /* 主容器布局 */
 .workspace-layout {
     display: flex;

@@ -1,5 +1,5 @@
 <template>
-    <div class="property-fields">
+    <div class="property-fields" :class="{'info-fields': group.id === 'info'}">
         <template v-for="field in visibleFields" :key="field.key">
             <ShapeEditor v-if="field.editor === 'shape'" :item="item" :live="live" @change="emit('change', $event)"
                          @sketch-change="emit('sketch-change', $event)"/>
@@ -8,10 +8,12 @@
                 @edit-rules="emit('open-dialog', {itemId: item.id, dialogType: 'input-rule'})"/>
             <AgvPathProperties v-else-if="field.editor === 'route'" :selected-item="item" :placed-components="components"
                 @update-component-properties="emit('change', $event)" @open-dialog="emit('open-dialog', $event)"/>
+            <ProcessFlowProperties v-else-if="field.editor === 'process-flow'" :item="item" :components="components"
+                @change="emit('change', $event)"/>
             <AgvFleetProperties v-else-if="field.editor === 'agv-fleet'" :item="item" :components="components"
                 @change="emit('change', $event)"/>
-            <AgvNetworkProperties v-else-if="field.editor === 'agv-network'" :item="item" :components="components"
-                :section="field.key"/>
+            <AgvParkingProperties v-else-if="field.editor === 'agv-parking'" :item="item" :components="components"
+                @change="emit('change', $event)"/>
             <ObstacleProperties v-else-if="field.editor === 'obstacle-settings'" :item="item"
                 @open-dialog="emit('open-dialog', $event)"/>
             <WarehouseProperties v-else-if="field.editor === 'warehouse'" :item="item"
@@ -34,8 +36,9 @@ import PropertyField from './PropertyField.vue';
 import ShapeEditor from './ShapeEditor.vue';
 import InputComponentProperties from '../InputComponentProperties.vue';
 import AgvPathProperties from '../AgvPathProperties.vue';
+import ProcessFlowProperties from '../ProcessFlowProperties.vue';
 import AgvFleetProperties from '../AgvFleetProperties.vue';
-import AgvNetworkProperties from '../AgvNetworkProperties.vue';
+import AgvParkingProperties from '../AgvParkingProperties.vue';
 import ObstacleProperties from '../ObstacleProperties.vue';
 import WarehouseProperties from '../WarehouseProperties.vue';
 
@@ -83,4 +86,17 @@ const visibleFields = computed(() => props.group.fields.filter(field => !field.v
 .open-properties:hover { background: #eaf2ff; }
 .property-fields:has(.size-pair) { min-width: 520px; --unit: 82px; }
 .size-pair { --second-label: 76px; grid-template-columns: var(--label) minmax(0, 1fr) 20px var(--second-label) minmax(0, 1fr) var(--unit); }
+
+/* 基本信息里的尺寸和坐标共用固定的双列布局。 */
+.info-fields:has(.size-pair) {
+    min-width: 420px;
+    max-width: 560px;
+    margin-inline: auto;
+    width: 100%;
+    --label: 64px;
+    --unit: 16px;
+}
+.info-fields:has(.size-pair) .field-pair {
+    grid-template-columns: repeat(2, var(--label) minmax(0, 1fr) var(--unit));
+}
 </style>

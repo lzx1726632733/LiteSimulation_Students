@@ -42,10 +42,13 @@
               <!-- 二级：控件类型 -->
               <div
                 class="tree-row type-row"
-                @click="toggleNode(`${category.tabId}:${group.type}`)"
+                :class="{selected: category.tabId === 'groups' && selectedIds.length === group.instances.length && group.instances.every(item => selectedIds.includes(item.id))}"
+                @click="selectBranch(category, group)"
+                @contextmenu="openBranchMenu($event, category, group)"
               >
                 <span
                   class="tree-arrow"
+                  @click.stop="toggleNode(`${category.tabId}:${group.type}`)"
                   :class="{ expanded: !isCollapsed(`${category.tabId}:${group.type}`) }"
                 >▶</span>
                 <img class="tree-icon" :src="group.icon" :alt="group.name" />
@@ -78,6 +81,7 @@
                       class="tree-row instance-row"
                       :class="{ selected: selectedIds.includes(instance.id) || instance.id === selectedId }"
                       @click="selectInstance(instance.id, $event)"
+                      @contextmenu.prevent="selectedIds.includes(instance.id) && emit('group-menu', $event)"
                       @dblclick="emit('focus-component', instance.id)"
                     >
                       <span v-if="section.stationType" class="tree-icon station-icon" :style="{ backgroundColor: section.fill, borderColor: section.color }" aria-hidden="true"></span>
@@ -104,6 +108,7 @@
 </template>
 
 <script setup>
+import { componentGroups } from "../utils/componentGroups.js";
 import { ref, computed } from "vue";
 import { tabList, menuControls } from "/src/config/controlMenuData.js";
 import { getComponentLabel } from "../utils/componentLabel.js";
@@ -125,7 +130,7 @@ const props = defineProps({
   },
 });
 
-const emit = defineEmits(["select-component", "toggle-component-selection", "focus-component", "remove-component", "add-log"]);
+const emit = defineEmits(["select-components", "group-menu", "select-component", "toggle-component-selection", "focus-component", "remove-component", "add-log"]);
 
 // 搜索关键字
 const searchQuery = ref("");
@@ -150,7 +155,7 @@ const toggleNode = (key) => {
 const treeData = computed(() => {
   const keyword = searchQuery.value.trim().toLowerCase();
 
-  return tabList
+  const categories = tabList
     .map((tab) => {
       const controls = menuControls[tab.id] || [];
 
@@ -201,11 +206,36 @@ const treeData = computed(() => {
       };
     })
     .filter((category) => category.types.length > 0);
+
+  const groups = [...componentGroups(props.placedComponents).values()]
+    .filter(group => !keyword || ('组群 ' + group.name).toLowerCase().includes(keyword) ||
+      group.members.some(item => getComponentLabel(item).toLowerCase().includes(keyword)))
+    .map(group => ({
+      type: group.id, name: group.name, instances: group.members, icon: '/src/assets/icons/commonControl.svg',
+      sections: [{key: group.id, instances: group.members}],
+    }));
+  if (groups.length) categories.push({
+    tabId: 'groups', name: '组群', icon: '/src/assets/icons/commonControl.svg', types: groups, total: groups.length,
+  });
+  return categories;
 });
+
+function selectBranch(category, group) {
+  const key = category.tabId + ':' + group.type;
+  if (category.tabId !== 'groups') return toggleNode(key);
+  if (isCollapsed(key)) toggleNode(key);
+  emit('select-components', group.instances.map(item => item.id));
+}
+
+function openBranchMenu(event, category, group) {
+  if (category.tabId !== 'groups') return;
+  event.preventDefault();
+  emit('group-menu', {clientX: event.clientX, clientY: event.clientY, ids: group.instances.map(item => item.id)});
+}
 
 // 选中实例
 const selectInstance = (id, event) => {
-  emit(event?.shiftKey ? "toggle-component-selection" : "select-component", id);
+  emit(event?.shiftKey || event?.ctrlKey ? "toggle-component-selection" : "select-component", id);
 };
 
 // 删除实例（通知父组件与画布同步）
@@ -418,7 +448,7 @@ const refreshResources = () => {
   padding-left: 22px;
 }
 
-.instance-row.selected {
+.type-row.selected, .instance-row.selected {
   background-color: #eff6ff;
 }
 

@@ -75,7 +75,6 @@ const shortcutCommands = {
     when: event => workspaceLayoutRef.value?.canSelectAll(event.target) ?? false,
     run: event => workspaceLayoutRef.value?.selectAll(event.target),
   },
-  'repeat-last-tool': () => toolbarRef.value?.repeatLastTool(),
   'undo-canvas-edit': undoCanvasEdit,
 }
 const activeShortcutBindings = ref(shortcutBindings)
@@ -131,6 +130,7 @@ const openShortcutSettings = () => {
         <TopToolbar ref="toolbarRef" @undo="undoCanvasEdit" @control-change="handleControlChange"/>
         <WorkspaceLayout v-for="model in models" :key="model.id"
                          :ref="el => el ? workspaceRefs.set(model.id, el) : workspaceRefs.delete(model.id)"
+                         :placement-modifier="activeShortcutBindings['continuous-placement'].hold"
                          :active="model.id === activeModelId" @placement-done="model.id === activeModelId && handlePlacementDone()"/>
         <BottomBar></BottomBar>
         <Dialog v-if="showSettings" dialog-type="settings" title="设置" :default-width="440" :default-height="220"

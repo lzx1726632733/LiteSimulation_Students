@@ -88,7 +88,7 @@ import {areComponentPortsEnabled, formatAgvEndpointLabel, getAgvEndpointPosition
     getComponentPorts, getComponentPortPosition} from "../utils/componentPorts.js";
 import {getConnectionGeometry, getConveyorWidth} from "../utils/connectionLine.js";
 import {encloseCanvasBounds} from '../utils/canvasGeometry.js';
-import {canParkAgv, findAgvConfiguration} from '../utils/agvConfiguration.js';
+import {agvSizeInMeters, canParkAgv, findAgvConfiguration, normalizeAgvRow} from '../utils/agvConfiguration.js';
 import {singleInstanceMessages} from '../config/controlMenuData.js';
 import {getLocalTriangleVertices, getTriangleVertices, TRIANGULAR_OBSTACLE_TYPE} from '../utils/triangleObstacle.js';
 import {getWallGeometry, RECTANGULAR_WALL_TYPE} from '../utils/rectangularWall.js';
@@ -122,6 +122,7 @@ import {
 // 定义 props
 const props = defineProps({
     active: {type: Boolean, default: true},
+    placementModifier: {type: String, default: 'ctrlKey'},
     activeControl: {
         type: Object,
         default: null,
@@ -156,6 +157,7 @@ const emit = defineEmits([
     "component-placed",
     "select-component",
     "select-components",
+    "group-menu",
     "canvas-drag-start",
     "canvas-drag-end",
     "update-component-position",
@@ -390,9 +392,23 @@ const shouldShowCustomCursor = computed(() => {
 });
 
 // 监听激活控件变化，判断是否进入连接线模式或 AGV 路径模式
+let repeatingPlacement = false;
+
+function finishPlacement(event) {
+    repeatingPlacement = Boolean(event[props.placementModifier] && !singleInstanceMessages.has(props.activeControl?.type));
+    if (!repeatingPlacement) emit("placement-done");
+}
+
+function stopContinuousPlacement(event) {
+    if (!repeatingPlacement || event?.[props.placementModifier]) return;
+    repeatingPlacement = false;
+    emit("placement-done");
+}
+
 watch(
     () => props.activeControl,
     (newControl, oldControl) => {
+        repeatingPlacement = false;
         portHint.value = null;
         showCursor.value = false;
         alignmentGuides.value = [];
@@ -950,13 +966,19 @@ const duplicatePlacementMessage = computed(() => {
     const message = singleInstanceMessages.get(type);
     return message && props.placedComponents.some(item => item.type === type) ? message : null;
 });
-const agvParkingRows = computed(() => new Map((agvConfiguration.value?.agvRows ?? []).map(row => [row.stationId, row])));
+const agvParkingRows = computed(() => {
+    const assignments = new Map();
+    for (const row of agvConfiguration.value?.agvRows ?? []) {
+        for (const id of normalizeAgvRow(row).stationIds) assignments.set(id, row);
+    }
+    return assignments;
+});
 
 function drawParkedAgv(ctx, station) {
     const row = agvParkingRows.value.get(station.id);
     if (!row || !canParkAgv(station, row)) return;
-    const length = toPx(row.length / 1000);
-    const width = toPx(row.width / 1000);
+    const length = toPx(agvSizeInMeters(row.length));
+    const width = toPx(agvSizeInMeters(row.width));
     if (Math.min(length, width) < 1) return;
 
     ctx.save();
@@ -1794,7 +1816,7 @@ const commitLabelEdit = () => {
 };
 
 // 创建 AGV 路径对象并通知父组件
-const createAGVPath = (end) => {
+const createAGVPath = (end, event) => {
     const start = agvStartEndpoint.value;
     // 计算序号
     const index = getNextIndexForType("AGVpath");
@@ -1839,8 +1861,7 @@ const createAGVPath = (end) => {
     // 重置状态
     clearAGVPathDraft();
 
-    // 通知父组件放置完成，重置为"选择"状态
-    emit("placement-done");
+    finishPlacement(event);
 
     drawGrid();
 };
@@ -2079,7 +2100,9 @@ const cancelAGVPathDraft = () => {
 };
 
 const handleCanvasContextMenu = (event) => {
-    if (connectionLineMode.value || agvPathMode.value) event.preventDefault();
+    event.preventDefault();
+    if (connectionLineMode.value || agvPathMode.value || shouldShowCustomCursor.value || editingId.value) return;
+    if (selectedIdSet.value.size >= 2) emit('group-menu', {clientX: event.clientX, clientY: event.clientY});
 };
 
 function nearestPortMarker(position, matches) {
@@ -2119,7 +2142,7 @@ function findAgvEndpoint(position) {
     return {component: station, portKey: null, point: getAgvEndpointPosition(station)};
 }
 
-const placeConnectionPoint = (position) => {
+const placeConnectionPoint = (position, event) => {
     const port = findConnectionPort(position);
     const first = firstPort.value;
     if (!port) {
@@ -2163,11 +2186,11 @@ const placeConnectionPoint = (position) => {
     emit("component-placed", line);
     emit("add-log", '新建对象，类型：connectionLine，编号：' + getComponentLabel(line) + '，连接：' + line.fromName + ' → ' + line.toName);
     clearConnectionDraft();
-    emit("placement-done");
+    finishPlacement(event);
     drawGrid();
 };
 
-function placeAgvEndpoint(endpoint) {
+function placeAgvEndpoint(endpoint, event) {
     const start = agvStartEndpoint.value;
     if (!start) {
         agvStartEndpoint.value = endpoint;
@@ -2178,14 +2201,14 @@ function placeAgvEndpoint(endpoint) {
         Math.hypot(start.point.x - endpoint.point.x, start.point.y - endpoint.point.y) < 1e-9) {
         emit("add-log", "AGV 路径：起点和终点相同，请添加拐点或选择另一端");
     } else {
-        createAGVPath(endpoint);
+        createAGVPath(endpoint, event);
     }
 }
 
 // 鼠标事件处理
 const handleMouseDown = async (e) => {
     portHint.value = null;
-    clickStart = e.button === 0 && !editingId.value
+    clickStart = e.button === 0 && !e.ctrlKey && !editingId.value
         ? {target: getClickTarget(e), x: e.clientX, y: e.clientY} : null;
     if (!clickStart?.target) previousCanvasClick = null;
     if (e.button === 2 && (connectionLineMode.value || agvPathMode.value)) {
@@ -2222,7 +2245,7 @@ const handleMouseDown = async (e) => {
 
         const endpoint = findAgvEndpoint(pos);
         if (endpoint) {
-            placeAgvEndpoint(endpoint);
+            placeAgvEndpoint(endpoint, e);
             return;
         }
         if (!agvStartEndpoint.value) {
@@ -2244,7 +2267,7 @@ const handleMouseDown = async (e) => {
 
     if (connectionLineMode.value) {
         const pos = getCanvasMousePosition(e);
-        placeConnectionPoint(pos);
+        placeConnectionPoint(pos, e);
         return;
     }
 
@@ -2252,6 +2275,12 @@ const handleMouseDown = async (e) => {
     if (!shouldShowCustomCursor.value) {
         const pos = getCanvasMousePosition(e);
         const border = !e.shiftKey && hitTestObstacleBorder(pos);
+        if (e.ctrlKey) {
+            const target = border || hitTestComponent(pos.x, pos.y) || hitTestLabel(pos.x, pos.y);
+            if (target) toggleComponentSelection(target.id);
+            else startSelectionBox(e, pos);
+            return;
+        }
         if (border) {
             if (border.axis) {
                 obstacleResize.value = {...border, grab: pos};
@@ -2282,11 +2311,22 @@ const handleMouseDown = async (e) => {
             return;
         }
 
+        // 第一次点击成员时整组进入拖动，下一次单击才收窄到成员。
+        const labelHit = hit ? null : hitTestLabel(pos.x, pos.y);
+        const target = hit ?? labelHit;
+        const groupIds = target?.groupId && !e.shiftKey && !isComponentSelected(target.id)
+            ? props.placedComponents.filter(item => item.groupId === target.groupId).map(item => item.id)
+            : null;
+        if (groupIds) {
+            clickStart = null;
+            emit("select-components", groupIds);
+        }
+
         // 点在名称标签上：只选中不拖拽。双击改名的第一次 mousedown 会走到这里，
         // 若按"空白处"处理会先把控件取消选中，标签闪一下再进输入框
         if (!hit) {
-            const labelHit = hitTestLabel(pos.x, pos.y);
             if (labelHit) {
+                if (groupIds) return;
                 if (e.shiftKey) toggleComponentSelection(labelHit.id);
                 else emit("select-component", labelHit.id);
                 return;
@@ -2300,16 +2340,16 @@ const handleMouseDown = async (e) => {
 
         // 按下已选控件时保留整组选中，供随后一起拖动；单击松开则选中该控件。
         const wasSelected = isComponentSelected(hit.id);
-        const dragIds = wasSelected ? [...selectedIdSet.value]
-            : e.shiftKey ? [...selectedIdSet.value, hit.id] : [hit.id];
+        const dragIds = groupIds ?? (wasSelected ? [...selectedIdSet.value]
+            : e.shiftKey ? [...selectedIdSet.value, hit.id] : [hit.id]);
         if (e.shiftKey && !isMovableComponent(hit)) {
             toggleComponentSelection(hit.id);
             return;
         }
-        keepSelectionOnClick = Boolean(e.shiftKey);
+        keepSelectionOnClick = Boolean(e.shiftKey || groupIds);
         // Shift 单击已选对象时松开后取消选择；实际拖动时仍保留多选和方向锁定。
         shiftClickId = e.shiftKey && wasSelected ? hit.id : null;
-        if (!wasSelected) {
+        if (!wasSelected && !groupIds) {
             if (e.shiftKey) emit("select-components", dragIds);
             else emit("select-component", hit.id);
         }
@@ -2392,8 +2432,7 @@ const handleMouseDown = async (e) => {
             `新建对象，类型：${station.label}，编号：${station.label}${index}`,
         );
 
-        // 通知父组件放置完成，重置为"选择"状态
-        emit("placement-done");
+        finishPlacement(e);
 
         // prop 变更是异步的，立即手动隐藏游标并重绘，避免黄框残留
         showCursor.value = false;
@@ -2454,11 +2493,10 @@ const handleMouseDown = async (e) => {
     // 输出日志：新建对象，类型：<type>，编号：<name><序号>
     emit(
         "add-log",
-        `新建对象，类型：${type}，编号：${control.name}${index}`,
+        singleInstanceMessages.has(type) ? `新建对象：${getComponentLabel(component)}` : `新建对象，类型：${type}，编号：${control.name}${index}`,
     );
 
-    // 通知父组件放置完成，重置为"选择"状态
-    emit("placement-done");
+    finishPlacement(e);
 
     // prop 变更是异步的，立即手动隐藏游标并重绘，避免黄框残留
     // placedComponents 更新后会由 watch 触发重绘
@@ -2666,7 +2704,7 @@ const handleMouseMove = (e) => {
     }
 
     const shouldShow = shouldShowCustomCursor.value;
-    if (!shouldShow && !e.shiftKey) hoveredObstacleAxis.value = hitTestObstacleBorder(pos)?.axis ?? null;
+    if (!shouldShow && !e.shiftKey && !e.ctrlKey) hoveredObstacleAxis.value = hitTestObstacleBorder(pos)?.axis ?? null;
     const anchor = shouldShow ? getPlacementAnchor(pos, e) : {x: snapToStep(pos.x), y: snapToStep(pos.y)};
     if (anchor) {
         cursorX.value = anchor.x;
@@ -2951,6 +2989,7 @@ const handleCanvasKeyDown = (e) => {
 };
 
 const handleWindowBlur = () => {
+    stopContinuousPlacement();
     handlePointerCancel();
     handleMouseLeave();
 };
@@ -2970,6 +3009,7 @@ onMounted(() => {
     resizeObserver.observe(canvasContainer.value);
     drawGridNow();
     window.addEventListener("keydown", handleCanvasKeyDown);
+    window.addEventListener("keyup", stopContinuousPlacement);
     window.addEventListener("blur", handleWindowBlur);
 });
 
@@ -2977,6 +3017,7 @@ onBeforeUnmount(() => {
     cancelScheduledDraw();
     resizeObserver?.disconnect();
     window.removeEventListener("keydown", handleCanvasKeyDown);
+    window.removeEventListener("keyup", stopContinuousPlacement);
     window.removeEventListener("blur", handleWindowBlur);
 });
 </script>

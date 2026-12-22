@@ -6,13 +6,15 @@ export const AGV_CONFIGURATION_TYPE = 'AGVconfiguration';
 export const AGV_COUNT_PER_STATION = 1;
 export const DEFAULT_AGV_TYPE = 'AGV';
 export const DEFAULT_AGV_SPEED = 1;
+// 保留已有模型的毫米存储格式，界面和画布统一使用米。
+export const agvSizeInMeters = value => value === '' ? '' : value / 1000;
 export const AGV_FLEET_NUMERIC_COLUMNS = [
-    {key: 'length', label: 'AGV长', unit: 'mm'},
-    {key: 'width', label: 'AGV宽', unit: 'mm'},
+    {key: 'length', label: 'AGV长', unit: 'm'},
+    {key: 'width', label: 'AGV宽', unit: 'm'},
     {key: 'emptySpeed', label: 'AGV空载速度', unit: 'm/s'},
     {key: 'loadedSpeed', label: 'AGV负载速度', unit: 'm/s'},
-    {key: 'emptyAcceleration', label: '空载加速度', unit: 'm/s2', min: 0, defaultValue: 0},
-    {key: 'loadedAcceleration', label: '负载加速度', unit: 'm/s2', min: 0, defaultValue: 0},
+    {key: 'emptyAcceleration', label: '空载加速度', unit: 'm/s²', min: 0, defaultValue: 0},
+    {key: 'loadedAcceleration', label: '负载加速度', unit: 'm/s²', min: 0, defaultValue: 0},
 ];
 export const AGV_FLEET_TIME_COLUMNS = [
     {key: 'loadTime', label: '装载时间'},
@@ -22,11 +24,19 @@ export const findAgvConfiguration = components => components.find(item => item.t
 export const isAgvParkingStation = item => item?.type === 'node' && getStationType(item).value === 'parking';
 export const getAgvParkingStations = components => components.filter(isAgvParkingStation);
 
-export function createAgvRow(stationId = '') {
+// 兼容旧模型中每行只有一个停靠站点的配置。
+export function normalizeAgvRow({stationId, stationIds, count, ...row}) {
+    return {...row, count: count ?? 1, stationIds: stationIds ?? (stationId ? [stationId] : [])};
+}
+
+export function createAgvRow(stationId = '', rows = []) {
+    const names = new Set(rows.map(row => row.agvType.trim()));
+    let index = 1;
+    while (names.has(DEFAULT_AGV_TYPE + index)) index++;
     return {
-        agvType: DEFAULT_AGV_TYPE,
-        stationId,
-        count: AGV_COUNT_PER_STATION,
+        agvType: DEFAULT_AGV_TYPE + index,
+        stationIds: stationId ? [stationId] : [],
+        count: 1,
         length: 900,
         width: 700,
         emptySpeed: DEFAULT_AGV_SPEED,
@@ -70,8 +80,8 @@ function crossesVehicleInterior(a, b, center, halfSize) {
 export function canParkAgv(station, row) {
     if (!isAgvParkingStation(station) || !isPositiveNumber(row?.length) || !isPositiveNumber(row?.width)) return false;
     const {width, height} = getComponentBounds(station);
-    const length = row.length / 1000;
-    const vehicleWidth = row.width / 1000;
+    const length = agvSizeInMeters(row.length);
+    const vehicleWidth = agvSizeInMeters(row.width);
     if (length > width + EPSILON || vehicleWidth > height + EPSILON) return false;
     if (!station.shape) return true;
     if (station.shape.kind === 'circle') return Math.hypot(length, vehicleWidth) <= width + EPSILON;
@@ -94,18 +104,25 @@ export function parseAgvRange(text) {
 
 export function getAgvRowsError(rows, components) {
     if (!Array.isArray(rows)) return 'AGV 配置表无效。';
+    const names = new Set();
     const used = new Set();
     const stations = new Map(getAgvParkingStations(components).map(station => [station.id, station]));
     for (const [index, row] of rows.entries()) {
         const prefix = `第 ${index + 1} 行`;
-        const station = stations.get(row?.stationId);
-        if (!station) return `${prefix}请选择一个有效的停靠站点。`;
-        if (typeof row.agvType !== 'string' || !row.agvType.trim()) return `${prefix}请填写 AGV 类型。`;
-        if (used.has(row.stationId)) return `${prefix}的停靠站点已被选用。`;
-        used.add(row.stationId);
+        if (typeof row?.agvType !== 'string' || !row.agvType.trim()) return `${prefix}请填写 AGV 类型。`;
         if (![row.length, row.width].every(isPositiveNumber)) return `${prefix}的 AGV 长、宽都须大于 0。`;
-        if (!canParkAgv(station, row)) return `${prefix}所选的停靠站点放不下一辆 AGV。`;
-        if (row.count !== AGV_COUNT_PER_STATION) return `${prefix}的 AGV 数量须为 1。`;
+        const {count, stationIds} = normalizeAgvRow(row);
+        if (!Number.isSafeInteger(count) || count < 1) return `${prefix}的 AGV 数量须为正整数。`;
+        if (stationIds.length > count) return `${prefix}已分配到 ${stationIds.length} 个停靠站点，请先减少分配或增加 AGV 数量。`;
+        for (const id of stationIds) {
+            const station = stations.get(id);
+            if (!station) return `${prefix}请选择一个有效的停靠站点。`;
+            if (used.has(id)) return `${prefix}的停靠站点已被选用。`;
+            used.add(id);
+            if (!canParkAgv(station, row)) return `${prefix}所选的停靠站点放不下一辆 AGV。`;
+        }
+        if (names.has(row.agvType.trim())) return `${prefix}的 AGV 类型重复，请合并数量或修改名称。`;
+        names.add(row.agvType.trim());
         if (![row.emptySpeed, row.loadedSpeed].every(isPositiveNumber)) {
             return `${prefix}的空载速度和负载速度都须大于 0。`;
         }
