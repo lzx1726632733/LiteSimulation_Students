@@ -2,13 +2,22 @@ import {getComponentFootprint, getComponentBounds, getComponentCenter, getCompon
 import {CIRCULAR_OBSTACLE_TYPE} from './componentAppearance.js';
 import {getShapeOutline} from './stations.js';
 import {convexParts, insideOutline} from './shapeGeometry.js';
+import {getTriangleVertices, TRIANGULAR_OBSTACLE_TYPE} from './triangleObstacle.js';
+import {getWallGeometry, RECTANGULAR_WALL_TYPE} from './rectangularWall.js';
+import {getWarehouseLayout, WAREHOUSE_TYPE} from './warehouse.js';
 
 const EPSILON = 1e-8;
 
 export function getCollisionFootprint(component) {
     if (component.type === 'connectionLine' || component.type === 'AGVpath') return null;
     const bounds = getComponentFootprint(component);
-    if (component.shape?.kind === 'circle') {
+    if (component.type === WAREHOUSE_TYPE) {
+        bounds.parts = getWarehouseLayout(component).racks;
+    } else if (component.type === RECTANGULAR_WALL_TYPE) {
+        bounds.parts = getWallGeometry(component).parts.map(part => ({...part, x: part.x - bounds.x, y: part.y - bounds.y}));
+    } else if (component.type === TRIANGULAR_OBSTACLE_TYPE) {
+        bounds.vertices = getTriangleVertices(component).map(point => ({x: point.x - bounds.x, y: point.y - bounds.y}));
+    } else if (component.shape?.kind === 'circle') {
         bounds.radius = bounds.width / 2;
     } else if (component.shape && bounds.width && bounds.height) {
         bounds.vertices = getShapeOutline(component).map(p => ({x: p.x - bounds.x, y: p.y - bounds.y}));
@@ -39,7 +48,8 @@ function overlapSize(a, b, axis, dimension) {
 }
 
 function pieces(bounds) {
-    return bounds.parts ? bounds.parts.map(vertices => ({...bounds, parts: null, vertices})) : [bounds];
+    return bounds.parts ? bounds.parts.map(part => Array.isArray(part) ? {...bounds, parts: null, vertices: part}
+        : {...part, x: bounds.x + part.x, y: bounds.y + part.y}) : [bounds];
 }
 
 export function footprintsOverlap(a, b) {
@@ -64,6 +74,7 @@ function polygonVertices({x, y, width, height, vertices}) {
 }
 
 export function distanceToCollisionFootprint(point, footprint) {
+    if (footprint.parts) return Math.min(...pieces(footprint).map(part => distanceToCollisionFootprint(point, part)));
     if (footprint.radius) {
         const center = circleCenter(footprint);
         return Math.max(0, Math.hypot(point.x - center.x, point.y - center.y) - footprint.radius);
@@ -121,12 +132,34 @@ export function hasComponentCollision(components, proposed) {
             if (otherId === id) continue;
             if (!obstacle || !footprintsOverlap(bounds, obstacle)) continue;
             const previous = originals.get(otherId);
-            if (!original || !previous || !footprintsOverlap(original, previous) ||
+            if (bounds.parts?.some(part => !Array.isArray(part)) || obstacle.parts?.some(part => !Array.isArray(part)) ||
+                !original || !previous || !footprintsOverlap(original, previous) ||
                 overlapSize(bounds, obstacle, 'x', 'width') > overlapSize(original, previous, 'x', 'width') + EPSILON ||
                 overlapSize(bounds, obstacle, 'y', 'height') > overlapSize(original, previous, 'y', 'height') + EPSILON) return true;
         }
     }
     return false;
+}
+
+export function hasTriangleVertexSweepCollision(components, triangle, index, point) {
+    const vertices = getTriangleVertices(triangle);
+    const from = vertices[index];
+    const swept = vertices.filter((_, i) => i !== index).map(anchor => {
+        const x = Math.min(from.x, point.x, anchor.x);
+        const y = Math.min(from.y, point.y, anchor.y);
+        const cross = (point.x - from.x) * (anchor.y - from.y) - (point.y - from.y) * (anchor.x - from.x);
+        return cross === 0 ? null : {x, y,
+            width: Math.max(from.x, point.x, anchor.x) - x,
+            height: Math.max(from.y, point.y, anchor.y) - y,
+            vertices: [from, point, anchor].map(vertex => ({x: vertex.x - x, y: vertex.y - y})),
+        };
+    }).filter(Boolean);
+    const original = getCollisionFootprint(triangle);
+    return components.some(component => {
+        if (component.id === triangle.id) return false;
+        const obstacle = getCollisionFootprint(component);
+        return obstacle && !footprintsOverlap(original, obstacle) && swept.some(area => footprintsOverlap(area, obstacle));
+    });
 }
 
 // 记录起拖时相贴边的外法线。斜边按实际轮廓判断，不能只比较外接矩形。
@@ -215,7 +248,6 @@ function firstCircleContact(moving, obstacle, offset) {
 
 function firstContact(moving, obstacle, offset) {
     if (footprintsOverlap(moving, obstacle)) return null;
-    if (moving.radius || obstacle.radius) return firstCircleContact(moving, obstacle, offset);
     if (moving.parts || obstacle.parts) {
         let earliest = null;
         for (const a of pieces(moving)) for (const b of pieces(obstacle)) {
@@ -224,6 +256,7 @@ function firstContact(moving, obstacle, offset) {
         }
         return earliest;
     }
+    if (moving.radius || obstacle.radius) return firstCircleContact(moving, obstacle, offset);
     if (moving.vertices || obstacle.vertices) {
         let entry = -Infinity, exit = Infinity, normal;
         for (const axis of polygonAxes(moving, obstacle)) {

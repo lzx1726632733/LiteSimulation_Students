@@ -27,19 +27,16 @@
         <div class="center-container">
             <!-- 画布上的工具栏 -->
             <div class="canvas-toolbar">
-                <div v-for="item in canvasToolBarMenus" :key="item.id">
-                    <span v-show="!item.id.includes('separator')"
-                          class="toolbar-button-tooltip"
-                          v-bootstrap-tooltip data-bs-toggle="tooltip" data-bs-placement="top"
-                          :data-bs-title="item.name">
+                <SimulationToolbar/>
+                <span class="separator" aria-hidden="true"></span>
+                <div class="canvas-view-controls" role="group" aria-label="画布显示">
+                    <span v-for="item in canvasToolBarMenus" :key="item.id" class="toolbar-button-tooltip"
+                          v-bootstrap-tooltip data-bs-placement="top" :data-bs-title="item.name">
                         <label class="btn coordinate-system-toggle">
                             <img class="btn-img" :src="item.icon" alt=""/>
                             <input v-model="canvasVisibility[item.id]" type="checkbox"
                                    :aria-label="item.id === 'autoAlignment' ? '启用自动对齐' : '显示' + item.name"/>
                         </label>
-                    </span>
-                    <span v-if="item.id.includes('separator')">
-                        <div class="separator"></div>
                     </span>
                 </div>
             </div>
@@ -105,6 +102,7 @@
                 @update-component-properties="handleUpdateComponentProperties"
                 @update-component-position="handleUpdateComponentPosition"
                 @open-dialog="openDialog"
+                @open-component-properties="openComponentProperties"
             />
         </div>
     </div>
@@ -117,6 +115,9 @@
                                @edit-basic="stageComponentProperties"/>
     <InputRuleDialog :components="activeDialog?.componentDraft ? componentPropertiesComponents : placedComponents" v-if="active && activeDialog?.dialogType === 'input-rule' && dialogItem"
                      :key="activeDialog.key" :item="dialogItem" @close="activeDialog = null" @save="saveDialog"/>
+    <ObstacleEditDialog v-else-if="active && dialogItem && ['triangle-definition', 'wall-exits'].includes(activeDialog?.dialogType)"
+                        :key="activeDialog.key" :item="dialogItem" :dialog-type="activeDialog.dialogType"
+                        :validate="validateObstacleDefinition" @close="activeDialog = null" @save="saveDialog"/>
     <Dialog v-else-if="active && activeDialog && dialogItem"
             :key="activeDialog.key"
             :item="dialogItem" :dialog-type="activeDialog.dialogType"
@@ -130,10 +131,12 @@ import {supportsPropertyDialog} from '../config/properties/index.js';
 import {ref, computed, watch, onMounted, onBeforeUnmount} from 'vue'
 import ResourceSidebar from './ResourceSidebar.vue'
 import DesignCanvas from './DesignCanvas.vue'
+import SimulationToolbar from './SimulationToolbar.vue'
 import PropertyPanel from './PropertyPanel.vue'
 import ComponentPropertiesDialog from './ComponentPropertiesDialog.vue'
 import {partRegistry, checkPartChanges} from '../utils/partTypeRegistry.js'
 import InputRuleDialog from './InputRuleDialog.vue'
+import ObstacleEditDialog from './ObstacleEditDialog.vue'
 import {getAssemblyBufferError} from '../utils/assemblyBuffer.js'
 import {getAssemblyTableError, copyAssemblyRows} from '../utils/assemblyTable.js'
 import {getDisassemblyTableError, copyDisassemblyRows} from '../utils/disassemblyTable.js'
@@ -144,13 +147,23 @@ import {getComponentLabel} from '../utils/componentLabel.js'
 import {STATION_TYPES, getStationType, getNextStationIndex, getComponentCenter, getComponentFootprint, getComponentQuarterTurns, getShapeOutline} from '../utils/stations.js'
 import {CIRCULAR_OBSTACLE_TYPE, getCircleRadius, MIN_CIRCLE_RADIUS, RECTANGULAR_OBSTACLE_TYPE, RESIZABLE_COMPONENT_TYPES} from '../utils/componentAppearance.js'
 import {AGV_PATH_DIRECTIONS, getAgvPathDirection, getPathParameters} from '../utils/agvPath.js'
-import {menuControls} from "@/config/controlMenuData";
+import {menuControls, singleInstanceMessages} from "@/config/controlMenuData";
 import {canvasToolBarMenus} from '../config/canvasToolBarMenuData.js'
 import {createBootstrapTooltipDirective} from '../assets/bootstrap/tooltipController.js'
 import {WORKSTATION_PROPERTY_DEFAULTS, PARALLEL_WORKSTATION_PROPERTY_DEFAULTS, isValidWorkstationProperty, isValidParallelWorkstationProperty, ensureParallelWorkstationEquipment} from '../utils/workstationProperties.js'
 import {fitComponentPorts, formatAgvEndpointLabel, getAgvEndpointPosition, getLocalComponentPorts, resolveAgvPortKey, setComponentPortOffset, setComponentPortsEnabled} from '../utils/componentPorts.js'
 import {DEFAULT_WORKPIECE_SPEED, getConnectionGeometry, getConnectionSegmentMove, getEditableRouteGeometry} from '../utils/connectionLine.js'
-import {distanceToCollisionFootprint, getCollisionFootprint, hasComponentCollision, resolveComponentDrag} from '../utils/componentCollision.js'
+import {distanceToCollisionFootprint, getCollisionFootprint, hasComponentCollision, hasTriangleVertexSweepCollision, resolveComponentDrag} from '../utils/componentCollision.js'
+import {AGV_CONFIGURATION_TYPE, AGV_COUNT_PER_STATION, canParkAgv,
+    createAgvRow, findAgvConfiguration, getAgvRowsError, isAgvParkingStation, isValidAgvRange} from '../utils/agvConfiguration.js'
+import {getAgvEndpointId, getAgvNetwork, getCustomAgvRouteLength, getCustomAgvRoutesError, getWarehouseTrackId} from '../utils/agvNetwork.js'
+import {getLocalTriangleVertices, getTriangleChanges, getTriangleVertices, orientTriangle, TRIANGULAR_OBSTACLE_TYPE} from '../utils/triangleObstacle.js'
+import {getWallSettings, getWallValidationError, RECTANGULAR_WALL_TYPE} from '../utils/rectangularWall.js'
+import {hasWallRouteCollision} from '../utils/wallRoutes.js'
+import {getWarehouseLayout, getWarehouseSettings, getWarehouseStockError, storeWarehouseWorkpiece,
+    takeWarehouseWorkpiece, WAREHOUSE_TYPE} from '../utils/warehouse.js'
+
+const WALL_ROUTE_ERROR = '传送带或 AGV 路径不能穿过实体墙。'
 
 const vBootstrapTooltip = createBootstrapTooltipDirective()
 const props = defineProps({active: {type: Boolean, default: true}})
@@ -183,7 +196,7 @@ function beginCanvasEdit() {
 function endCanvasEdit() {
     const before = canvasEditBefore
     canvasEditBefore = null
-    if (!before || (before.model === JSON.stringify(placedComponents.value))) return
+    if (!before || before.model === JSON.stringify(placedComponents.value)) return
     canvasHistory.push(before)
     if (canvasHistory.length > MAX_CANVAS_UNDO_STEPS) canvasHistory.shift()
 }
@@ -271,9 +284,44 @@ function updateStationProperties(target, {stationType, liftTime}) {
     }
 }
 
+function clearAgvParkingAssignment(stationId) {
+    const configuration = findAgvConfiguration(placedComponents.value)
+    if (!configuration) return
+    if (configuration.agvRows?.some(row => row.stationId === stationId)) {
+        configuration.agvRows = configuration.agvRows.filter(row => row.stationId !== stationId)
+    }
+    if (componentPropertiesId.value === configuration.id && componentPropertiesChanges.value.agvRows) {
+        componentPropertiesChanges.value.agvRows = componentPropertiesChanges.value.agvRows
+            .filter(row => row.stationId !== stationId)
+    }
+}
+
+function parkingSpaceError(proposed) {
+    if (!isAgvParkingStation(proposed)) return ''
+    const assignment = findAgvConfiguration(placedComponents.value)?.agvRows?.find(row => row.stationId === proposed.id)
+    return assignment && !canParkAgv(proposed, assignment) ? '停靠站点的新尺寸或轮廓放不下已配置的 AGV。' : ''
+}
+
+function applyAgvConfigurationProperties(target, {agvRangeEnabled, agvRange, agvRows, agvCustomRoutes}) {
+    if (typeof agvRangeEnabled === 'boolean') {
+        target.agvRangeEnabled = agvRangeEnabled
+        if (!agvRangeEnabled) target.agvRange = null
+    }
+    if (target.agvRangeEnabled && isValidAgvRange(agvRange)) target.agvRange = agvRange
+    if (Array.isArray(agvRows)) target.agvRows = agvRows.map(row => ({
+        ...row, count: AGV_COUNT_PER_STATION,
+        emptyAcceleration: row.emptyAcceleration ?? 0, loadedAcceleration: row.loadedAcceleration ?? 0,
+        loadTime: row.loadTime ?? 0, unloadTime: row.unloadTime ?? 0,
+    }))
+    if (Array.isArray(agvCustomRoutes)) target.agvCustomRoutes = agvCustomRoutes.map(route => ({...route, pathIds: [...route.pathIds]}))
+}
+
 function shapeDimensions(item, properties) {
     const {width, height, shape = item.shape} = properties
     if (item.lockedEdges?.length && properties.shape === undefined) return {}
+    if (item.type === RECTANGULAR_OBSTACLE_TYPE && !shape && getComponentQuarterTurns(item) % 2) {
+        return {width: height, height: width}
+    }
     if (shape?.kind !== 'circle') return {width, height}
     const diameter = width ?? height
     return {width: diameter, height: diameter}
@@ -298,12 +346,63 @@ function alignLockedEdges(before, after) {
     return true
 }
 
+function getWallChanges(target, {width, height, wallThickness, wallThicknessMode, wallExits}) {
+    const settings = getWallSettings(target)
+    const nextWidth = width ?? settings.width, nextHeight = height ?? settings.height
+    return {
+        ...settings, width: nextWidth, height: nextHeight,
+        x: target.x + (settings.width - nextWidth) / 2,
+        y: target.y + (settings.height - nextHeight) / 2,
+        wallThickness: wallThickness ?? settings.wallThickness,
+        wallThicknessMode: wallThicknessMode ?? settings.wallThicknessMode,
+        wallExits: (wallExits ?? settings.wallExits).map(row => ({...row})),
+    }
+}
+
+function getWarehouseChanges(target, changes) {
+    const previous = getWarehouseSettings(target)
+    const warehouseSettings = getWarehouseSettings({warehouseSettings: {...previous, ...changes}}, previous)
+    const {width, height} = getWarehouseLayout({warehouseSettings})
+    const center = getComponentCenter(target)
+    return {warehouseSettings, width, height, x: center.x - width / 2, y: center.y - height / 2}
+}
+
+function warehousePlanChanged(before, after) {
+    const previous = getWarehouseSettings(before), next = getWarehouseSettings(after)
+    return before.x !== after.x || before.y !== after.y ||
+        ['rows', 'trackPosition', 'rowSpacing', 'columns', 'depth', 'unitLength', 'unitWidth', 'direction']
+            .some(key => previous[key] !== next[key])
+}
+
+function getTriangleDefinitionChanges(target, vertices) {
+    if (!Array.isArray(vertices) || vertices.length !== 3 ||
+        vertices.some(point => !Number.isFinite(point?.x) || !Number.isFinite(point?.y))) return null
+    return getTriangleChanges(orientTriangle(vertices, getLocalTriangleVertices(target)), getComponentCenter(target))
+}
+
+function obstacleEditError(proposed, scene = placedComponents.value) {
+    if (!proposed) return '请输入能构成有效三角形的参数。'
+    const isWall = proposed.type === RECTANGULAR_WALL_TYPE
+    const error = isWall ? getWallValidationError(proposed) : ''
+    if (error) return error
+    if (hasComponentCollision(scene, [proposed])) return isWall ? '墙体会与其他组件重叠。' : '这个三角形会与其他组件重叠。'
+    if (isWall && hasWallRouteCollision(scene, [proposed])) return '墙体会挡住已有的传送带或 AGV 路径。'
+    return ''
+}
+
+function routeChangesAreClear(changes, log = false) {
+    if (!hasWallRouteCollision(placedComponents.value, changes)) return true
+    if (log) handleAddLog(WALL_ROUTE_ERROR)
+    return false
+}
+
 function stageComponentProperties({id, ...properties}) {
     const item = componentPropertiesItem.value
     if (item?.id !== id) return
     const draft = {...componentPropertiesDraft.value}
-    if (properties.lockedEdges) draft.lockedEdges = properties.lockedEdges
     applyProductionProperties(draft, properties)
+    if (properties.lockedEdges) draft.lockedEdges = properties.lockedEdges
+    if (item.type === AGV_CONFIGURATION_TYPE) applyAgvConfigurationProperties(draft, properties)
     if (item.type === 'AGVpath' || item.type === 'connectionLine') {
         const conveyor = item.type === 'connectionLine'
         if (conveyor) {
@@ -335,7 +434,15 @@ function stageComponentProperties({id, ...properties}) {
                         ...moving, x: Number((moving.x + point.x - anchor.x).toFixed(10)), y: Number((moving.y + point.y - anchor.y).toFixed(10)),
                     }}
                 }
-                const nodes = geometry.nodes.map((node, i) => i === nodeIndex ? point : {...node})
+                const nodes = geometry.nodes.map((node, i) => {
+                    if (i === nodeIndex) return point
+                    const opposite = nodeIndex === 0 ? geometry.nodes.length - 1 : 0
+                    if (endpoint && i === opposite && geometry.from?.id === geometry.to?.id) {
+                        const anchor = geometry.nodes[nodeIndex]
+                        return {x: node.x + point.x - anchor.x, y: node.y + point.y - anchor.y}
+                    }
+                    return {...node}
+                })
                 if (!conveyor) draft.nodes = nodes
                 else if (!endpoint) draft.waypoints = nodes.slice(1, -1)
                 if (conveyor && nodes.length === 2) draft.angle = update.angle
@@ -346,9 +453,18 @@ function stageComponentProperties({id, ...properties}) {
     } else {
         if (item.type === 'node') updateStationProperties(draft, properties)
         const center = getComponentCenter(draft)
+        if (item.type === RECTANGULAR_WALL_TYPE) Object.assign(draft, getWallChanges(draft, properties))
+        if (item.type === WAREHOUSE_TYPE && properties.warehouseSettings) {
+            Object.assign(draft, getWarehouseChanges(draft, properties.warehouseSettings))
+        }
+        if (item.type === TRIANGULAR_OBSTACLE_TYPE && properties.triangleVertices) {
+            const changes = getTriangleDefinitionChanges(draft, properties.triangleVertices)
+            if (changes) Object.assign(draft, changes)
+        }
         if (typeof properties.shadowColor === 'string' && /^#[\da-f]{6}$/i.test(properties.shadowColor)) draft.shadowColor = properties.shadowColor
         const previousPorts = getLocalComponentPorts(draft)
-        const size = shapeDimensions(draft, properties)
+        const size = [RECTANGULAR_WALL_TYPE, TRIANGULAR_OBSTACLE_TYPE, WAREHOUSE_TYPE].includes(item.type)
+            ? {} : shapeDimensions(draft, properties)
         if (properties.shape !== undefined) draft.shape = properties.shape
         for (const dimension of ['width', 'height']) {
             const value = size[dimension]
@@ -384,22 +500,57 @@ const applyComponentProperties = recordCanvasEdit(() => {
     if (!item) return {error: '当前组件已不存在。'}
     if (activeDialog.value?.componentDraft) return {error: '请先完成或关闭当前子窗口。'}
     if (hasBasicPropertyChanges.value) {
+        const changes = componentPropertiesChanges.value
+        if (item.type === AGV_CONFIGURATION_TYPE) {
+            if (changes.agvRows) {
+                const error = getAgvRowsError(changes.agvRows, placedComponents.value)
+                if (error) return {error, tab: 'basic'}
+            }
+            if (changes.agvCustomRoutes) {
+                const error = getCustomAgvRoutesError(getAgvNetwork(placedComponents.value), changes.agvCustomRoutes)
+                if (error) return {error, tab: 'agv-routes'}
+            }
+        }
         if (item.type === 'AGVpath' || item.type === 'connectionLine') {
             const proposed = {...componentPropertiesDraft.value}
             const related = Object.values(componentPropertiesRelated.value)
 
             if (hasComponentCollision(placedComponents.value, related)) return {error: '调整后的关联控件与其他控件重叠。'}
             const paths = getConnectedAgvPathChanges(related).filter(({component}) => component.id !== item.id)
+            const geometry = [...related, ...paths.map(({component, updates}) => ({...component, ...updates})), proposed]
+            if (!routeChangesAreClear(geometry)) return {error: WALL_ROUTE_ERROR}
 
             for (const component of related) Object.assign(placedComponents.value.find(current => current.id === component.id), component)
             Object.assign(item, proposed)
             applyAgvPathChanges(paths)
         } else {
             const proposed = {...componentPropertiesDraft.value}
+            if (item.type === AGV_CONFIGURATION_TYPE && changes.agvRows) {
+                proposed.agvRows = changes.agvRows.map(row => ({...row, agvType: row.agvType.trim()}))
+            }
 
-            if (hasComponentCollision(placedComponents.value, [proposed])) return {error: '调整后的控件与其他控件重叠，请修改尺寸或方向。'}
+            const parkingError = parkingSpaceError(proposed)
+            if (parkingError) return {error: parkingError}
+            if ([RECTANGULAR_WALL_TYPE, TRIANGULAR_OBSTACLE_TYPE].includes(item.type)) {
+                const error = obstacleEditError(proposed)
+                if (error) return {error}
+            }
+            let paths = []
+            if (item.type === WAREHOUSE_TYPE) {
+                const error = getWarehouseStockError(proposed)
+                if (error) return {error}
+            }
+            if (item.type !== WAREHOUSE_TYPE || warehousePlanChanged(item, proposed)) {
+                if (hasComponentCollision(placedComponents.value, [proposed])) return {error: '调整后的控件与其他控件重叠，请修改尺寸或方向。'}
+                paths = getConnectedAgvPathChanges([proposed])
+                if (!routeChangesAreClear([proposed, ...paths.map(({component, updates}) => ({...component, ...updates}))])) {
+                    return {error: WALL_ROUTE_ERROR}
+                }
+            }
             if (!checkPartChanges(placedComponents.value, item, proposed)) return {error: '已取消工件类型修改。'}
-            applyComponentGeometry(item, proposed)
+            Object.assign(item, proposed)
+            applyAgvPathChanges(paths)
+            if (item.type === 'node' && !isAgvParkingStation(item)) clearAgvParkingAssignment(item.id)
             if (item.type === 'parallelWorkstation') ensureParallelWorkstationEquipment(item)
         }
     }
@@ -418,9 +569,23 @@ const findConnectionCorner = (item, index) => Number.isInteger(index) && index >
 const dialogConnectionCorner = computed(() => activeDialog.value?.dialogType === 'connection-radius'
     ? findConnectionCorner(dialogItem.value, activeDialog.value.rowIndex)
     : null)
+function validateObstacleDefinition(properties) {
+    const item = dialogItem.value
+    if (!item) return '当前组件已不存在。'
+    const changes = item.type === RECTANGULAR_WALL_TYPE ? getWallChanges(item, properties)
+        : getTriangleDefinitionChanges(item, properties.triangleVertices)
+    const scene = activeDialog.value?.componentDraft ? componentPropertiesComponents.value : placedComponents.value
+    return obstacleEditError(changes ? {...item, ...changes} : null, scene)
+}
+
 const openDialog = ({itemId, dialogType, rowIndex = null, componentDraft = false}) => {
     const item = componentDraft ? componentPropertiesDraft.value : placedComponents.value.find(component => component.id === itemId)
     if (!item || item.id !== itemId) return
+    if ((dialogType === 'triangle-definition' && item.type === TRIANGULAR_OBSTACLE_TYPE) ||
+        (dialogType === 'wall-exits' && item.type === RECTANGULAR_WALL_TYPE)) {
+        activeDialog.value = {itemId, dialogType, componentDraft, key: ++nextDialogKey}
+        return
+    }
     if (dialogType === 'input-rule') {
         if (item.type !== 'systemInput') return
         activeDialog.value = {itemId, dialogType, componentDraft, key: ++nextDialogKey}
@@ -441,6 +606,7 @@ const openDialog = ({itemId, dialogType, rowIndex = null, componentDraft = false
 const saveDialog = ({itemId, dialogType, properties, radius}) => {
     if (itemId !== activeDialog.value?.itemId || dialogType !== activeDialog.value?.dialogType) return
     const updateProperties = activeDialog.value.componentDraft ? stageComponentProperties : handleUpdateComponentProperties
+    if (['triangle-definition', 'wall-exits'].includes(dialogType) && validateObstacleDefinition(properties)) return
     if (dialogType === 'connection-radius') {
         const corner = dialogConnectionCorner.value
         if (!corner || !Number.isFinite(radius) || radius < 0 || radius > corner.maxRadius) return
@@ -484,7 +650,11 @@ function copyComponents() {
     const items = placedComponents.value.filter(item => ids.has(item.id) &&
         (!['connectionLine', 'AGVpath'].includes(item.type) || (ids.has(item.fromId) && ids.has(item.toId))))
     if (items.length < ids.size) handleAddLog('复制连线或路径时需同时选中两端控件，已跳过不完整的连接。')
-    return items.length ? JSON.stringify(items) : null
+    return items.length ? JSON.stringify(items.map(item => {
+        if (item.type !== WAREHOUSE_TYPE) return item
+        const {warehouseStock, ...layout} = item
+        return layout
+    })) : null
 }
 
 const insertCopies = recordCanvasEdit(items => {
@@ -492,10 +662,53 @@ const insertCopies = recordCanvasEdit(items => {
     handleSelectComponents(items.map(item => item.id))
 })
 
+function remapAgvConfigurationCopy(configuration, copiesBySourceId) {
+    const rows = new Map()
+    for (const row of configuration.agvRows ?? []) {
+        const station = copiesBySourceId.get(row.stationId)
+        if (!station || rows.has(station.id)) continue
+        const updated = {...createAgvRow(), ...row, stationId: station.id, count: AGV_COUNT_PER_STATION}
+        if (!getAgvRowsError([updated], [station])) rows.set(station.id, updated)
+    }
+    configuration.agvRows = [...rows.values()]
+
+    if (!configuration.agvCustomRoutes?.length) return
+    const sourceIds = new Map([...copiesBySourceId].map(([sourceId, item]) => [item.id, sourceId]))
+    const network = getAgvNetwork([...copiesBySourceId.values()])
+    const endpoints = new Map(network.endpoints.map(endpoint => {
+        const sourceId = sourceIds.get(endpoint.component?.id ?? endpoint.id)
+        return [getAgvEndpointId(sourceId, endpoint.portKey), endpoint.id]
+    }))
+    const trackIds = new Map([...copiesBySourceId].filter(([, item]) => item.type === WAREHOUSE_TYPE)
+        .map(([sourceId, item]) => [getWarehouseTrackId(sourceId), getWarehouseTrackId(item.id)]))
+    configuration.agvCustomRoutes = configuration.agvCustomRoutes.map(route => ({
+        ...route,
+        fromId: endpoints.get(route.fromId),
+        toId: endpoints.get(route.toId),
+        pathIds: route.pathIds.map(id => copiesBySourceId.get(id)?.id ?? trackIds.get(id)),
+    })).filter(route => getCustomAgvRouteLength(network, route) !== null)
+}
+
 function pasteComponents(snapshot) {
     const canvas = designCanvas.value
     canvas.finishCanvasDrag()
-    const copies = canvas.prepareCopies(JSON.parse(snapshot), placedComponents.value)
+    const existingTypes = new Set(placedComponents.value.map(item => item.type))
+    const items = JSON.parse(snapshot).filter(item => {
+        const message = singleInstanceMessages.get(item.type)
+        if (!message) return true
+        if (existingTypes.has(item.type)) {
+            handleAddLog(message)
+            return false
+        }
+        existingTypes.add(item.type)
+        return true
+    })
+    if (!items.length) return
+    const sourceIds = items.map(item => item.id)
+    const copies = canvas.prepareCopies(items, placedComponents.value)
+    const configuration = findAgvConfiguration(copies)
+    if (configuration) remapAgvConfigurationCopy(configuration, new Map(copies.map((item, i) => [sourceIds[i], item])))
+    if (!routeChangesAreClear(copies, true)) return
     insertCopies(copies)
     canvas.revealCopies(copies)
 }
@@ -537,8 +750,32 @@ const handleAddLog = (message) => {
     logs.value.push(message)
 }
 
+// AGV 抵达任一仓库节点后，通过同一个库存入口交接工件。
+function transferAgvWarehouseWorkpiece({warehouseId, portKey, workpiece, address, workpieceId}) {
+    const warehouse = placedComponents.value.find(item => item.id === warehouseId && item.type === WAREHOUSE_TYPE)
+    if (!warehouse || !getAgvEndpointPosition(warehouse, portKey)) return {error: '请通过有效的仓库节点交接工件。'}
+    if (workpiece && placedComponents.value.some(item => item !== warehouse && item.type === WAREHOUSE_TYPE &&
+        item.warehouseStock?.some(entry => entry.workpiece.id === workpiece.id))) return {error: '该工件已在另一座仓库中。'}
+    const result = workpiece ? storeWarehouseWorkpiece(warehouse, workpiece, address) : takeWarehouseWorkpiece(warehouse, workpieceId)
+    if (result.error) return result
+    warehouse.warehouseStock = result.stock
+    return {warehouseId, location: {...result.location}, ...(result.workpiece && {workpiece: {...result.workpiece}})}
+}
+
 // 画布放置控件后，加入统一列表
 const handleComponentPlaced = recordCanvasEdit((component) => {
+    const message = singleInstanceMessages.get(component.type)
+    if (message && placedComponents.value.some(item => item.type === component.type)) {
+        handleAddLog(message)
+        return
+    }
+    if (component.type === RECTANGULAR_WALL_TYPE) Object.assign(component, getWallChanges(component, {}))
+    if (component.type === WAREHOUSE_TYPE) Object.assign(component, getWarehouseChanges(component, component.warehouseSettings))
+    if (component.type === 'connectionLine' && placedComponents.value.some(item => item.type === WAREHOUSE_TYPE &&
+        (item.id === component.fromId || item.id === component.toId))) {
+        handleAddLog('仓库节点只能连接 AGV 路径。')
+        return
+    }
     if (component.type === 'systemInput') {
         for (const [field, fallback] of Object.entries(INPUT_PROPERTY_DEFAULTS)) {
             if (!isValidInputProperty(field, component[field])) component[field] = fallback
@@ -550,6 +787,7 @@ const handleComponentPlaced = recordCanvasEdit((component) => {
         handleAddLog('无法放置：组件占地与其他组件重叠。')
         return
     }
+    if (!routeChangesAreClear([component], true)) return
     if ((component.type === 'connectionLine' || component.type === 'AGVpath') && component.affectedEndpoint === undefined) {
         component.affectedEndpoint = 'to'
     }
@@ -566,6 +804,12 @@ const handleComponentPlaced = recordCanvasEdit((component) => {
             if (component[field] === undefined) component[field] = defaultValue
         }
         ensureParallelWorkstationEquipment(component)
+    }
+    if (component.type === AGV_CONFIGURATION_TYPE) {
+        component.agvRangeEnabled = false
+        component.agvRange = null
+        component.agvRows = []
+        component.agvCustomRoutes = []
     }
     placedComponents.value.push(component)
     // 放置后自动选中该控件，效果与在模型树中选中一致（显示蓝色选中框）
@@ -700,16 +944,34 @@ function applyAgvPathChanges(paths) {
 }
 
 function applyComponentGeometry(target, proposed) {
+    const parkingError = parkingSpaceError(proposed)
+    if (parkingError) {
+        handleAddLog(parkingError)
+        return
+    }
     const paths = getConnectedAgvPathChanges([proposed])
+    if (!routeChangesAreClear([proposed, ...paths.map(({component, updates}) => ({...component, ...updates}))], true)) return
 
     Object.assign(target, proposed)
     applyAgvPathChanges(paths)
 }
 
 // 画布拖拽控件后，更新单一数据源中的位置
-const handleUpdateComponentPosition = recordCanvasEdit(({id, x, y, nodes, connectionCorner}) => {
+const handleUpdateComponentPosition = recordCanvasEdit(({id, x, y, nodes, connectionCorner, triangleVertex}) => {
     const target = placedComponents.value.find((item) => item.id === id)
     if (!target) return
+    if (target.type === TRIANGULAR_OBSTACLE_TYPE && triangleVertex) {
+        const {index, point} = triangleVertex
+        const vertices = getTriangleVertices(target)
+        if (!Number.isInteger(index) || !vertices[index] || !Number.isFinite(point?.x) || !Number.isFinite(point?.y)) return
+        if (Math.hypot(point.x - vertices[index].x, point.y - vertices[index].y) < 1e-10) return
+        vertices[index] = point
+        const changes = getTriangleChanges(vertices)
+        if (!changes || obstacleEditError({...target, ...changes}) ||
+            hasTriangleVertexSweepCollision(placedComponents.value, target, index, point)) return
+        Object.assign(target, changes)
+        return
+    }
     if (target.type === 'connectionLine') {
         const index = connectionCorner?.index
         const point = connectionCorner?.point
@@ -718,13 +980,14 @@ const handleUpdateComponentPosition = recordCanvasEdit(({id, x, y, nodes, connec
 
         const radii = target.cornerRadii ?? []
         const proposed = {...target, waypoints, cornerRadii: waypoints.map((_, i) => radii[i] ?? 0)}
+        if (!routeChangesAreClear([proposed])) return
         target.waypoints = waypoints
         target.cornerRadii = getConnectionGeometry(proposed, placedComponents.value)?.cornerRadii ?? proposed.cornerRadii
         return
     }
     // 如果提供了 nodes 参数，说明是在拖动 AGV 路径的拐点
     if (target.type === 'AGVpath' && nodes) {
-
+        if (!routeChangesAreClear([{...target, nodes}])) return
         target.nodes = nodes
         // 拐点移动后线段长度变化，修正可能超限的圆角
         clampAGVPathCornerRadii(target)
@@ -804,6 +1067,30 @@ const handleUpdateComponentProperties = recordCanvasEdit((properties) => {
         resizeCircleObstacle(target, circleRadius)
         return
     }
+    if (target.type === RECTANGULAR_WALL_TYPE || target.type === TRIANGULAR_OBSTACLE_TYPE) {
+        const changes = target.type === RECTANGULAR_WALL_TYPE ? getWallChanges(target, properties)
+            : getTriangleDefinitionChanges(target, properties.triangleVertices)
+        if (!changes) return
+        const error = obstacleEditError({...target, ...changes})
+        if (error) handleAddLog(error)
+        else Object.assign(target, changes)
+        return
+    }
+    if (target.type === WAREHOUSE_TYPE) {
+        if (!properties.warehouseSettings) return
+        const proposed = {...target, ...getWarehouseChanges(target, properties.warehouseSettings)}
+        const stockError = getWarehouseStockError(proposed)
+        if (stockError) {
+            handleAddLog(stockError)
+        } else if (!warehousePlanChanged(target, proposed)) {
+            Object.assign(target, proposed)
+        } else if (hasComponentCollision(placedComponents.value, [proposed])) {
+            handleAddLog('无法调整货架：仓库会与其他组件重叠。')
+        } else {
+            applyComponentGeometry(target, proposed)
+        }
+        return
+    }
 
     const isAgvPath = target.type === 'AGVpath'
     if (target.type === 'connectionLine' || isAgvPath) {
@@ -825,7 +1112,8 @@ const handleUpdateComponentProperties = recordCanvasEdit((properties) => {
             const row = Number.isInteger(index) && index >= 0 ? geometry.rows[index * 2 + 1] : null
             if (!row || !Number.isFinite(radius) || radius < 0 || radius > row.maxRadius) return
             const cornerRadii = geometry.cornerRadii.map((current, i) => i === index ? radius : current)
-            target.cornerRadii = cornerRadii
+            const proposed = [{...target, cornerRadii}]
+            if (routeChangesAreClear(proposed, true)) target.cornerRadii = cornerRadii
             return
         }
         const edit = connectionSegment ?? {index: 0, length, angle}
@@ -853,7 +1141,8 @@ const handleUpdateComponentProperties = recordCanvasEdit((properties) => {
 
             const adjusted = getPathParameters(nodes, proposed)
             if (!Number.isFinite(adjusted?.length)) return
-            Object.assign(target, changes, {segmentAngles, cornerRadii: adjusted.cornerRadii})
+            proposed.cornerRadii = adjusted.cornerRadii
+            if (routeChangesAreClear([proposed], true)) Object.assign(target, proposed)
         }
         return
     }
@@ -874,7 +1163,7 @@ const handleUpdateComponentProperties = recordCanvasEdit((properties) => {
                 Number.isFinite(cornerRadii[i]) ? Math.max(0, cornerRadii[i]) : 0)
             const proposed = {...target, cornerRadii: radii}
             clampAGVPathCornerRadii(proposed)
-            target.cornerRadii = proposed.cornerRadii
+            if (routeChangesAreClear([proposed], true)) target.cornerRadii = proposed.cornerRadii
         }
         if (AGV_PATH_DIRECTIONS.includes(travelDirection) && travelDirection !== getAgvPathDirection(target)) {
             target.travelDirection = travelDirection
@@ -918,7 +1207,10 @@ const handleUpdateComponentProperties = recordCanvasEdit((properties) => {
         applyComponentGeometry(target, proposed)
     }
     if (typeof shadowColor === 'string') target.shadowColor = shadowColor
-    if (target.type === 'node') updateStationProperties(target, properties)
+    if (target.type === 'node') {
+        updateStationProperties(target, properties)
+        if (!isAgvParkingStation(target)) clearAgvParkingAssignment(target.id)
+    }
 })
 
 // 多选拖动同时更新控件及关联端点，避免中间状态误缩小圆角。
@@ -936,6 +1228,8 @@ const handleUpdateComponentPositions = recordCanvasEdit((positions) => {
         return false
     }
     const paths = getConnectedAgvPathChanges(movedComponents, true)
+    const geometry = [...movedComponents, ...paths.map(({component, updates}) => ({...component, ...updates}))]
+    if (!routeChangesAreClear(geometry)) return false
 
     for (const {target, x, y} of updates) Object.assign(target, {x, y})
     applyAgvPathChanges(paths)
@@ -963,6 +1257,7 @@ const handleRemoveComponent = recordCanvasEdit((id) => {
     if (!target) return
 
     if (!checkPartChanges(placedComponents.value, target, null)) return
+    if (target.type === 'node') clearAgvParkingAssignment(id)
 
     // 连着被删控件的连接线会失去一端，必须一并删除，否则画布上会残留悬空的线
     const orphanLines = placedComponents.value.filter(
@@ -1112,6 +1407,7 @@ defineExpose({
     pasteComponents,
     handleControlChange,
     undoCanvasEdit,
+    transferAgvWarehouseWorkpiece,
     canSelectAll,
     selectAll
 })
@@ -1149,6 +1445,7 @@ defineExpose({
     border-radius: 5px 5px 0 0;
 }
 .canvas-toolbar > div { flex-shrink: 0; }
+.canvas-view-controls { display: flex; align-items: center; }
 .toolbar-button-tooltip {
     display: inline-flex;
 }

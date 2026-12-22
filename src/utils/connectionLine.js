@@ -2,6 +2,7 @@ import {getComponentCenter} from './stations.js';
 import {RESIZABLE_COMPONENT_TYPES_WITHOUT_PORTS} from './componentAppearance.js';
 import {areComponentPortsEnabled, getComponentPortPosition} from './componentPorts.js';
 import {getPathParameters} from './agvPath.js';
+import {WAREHOUSE_TYPE} from './warehouse.js';
 
 export const DEFAULT_WORKPIECE_SPEED = 1;
 export const DEFAULT_CONVEYOR_WIDTH = 1;
@@ -18,6 +19,7 @@ export function getConnectionGeometry(line, components) {
     const to = components.find(component => component.id === line.toId);
     if (!from || !to || ![from.x, from.y, to.x, to.y].every(Number.isFinite)) return null;
     if (RESIZABLE_COMPONENT_TYPES_WITHOUT_PORTS.has(from.type) || RESIZABLE_COMPONENT_TYPES_WITHOUT_PORTS.has(to.type) ||
+        from.type === WAREHOUSE_TYPE || to.type === WAREHOUSE_TYPE ||
         from.type === 'systemOutput' || to.type === 'systemInput') return null;
     const start = getComponentPortPosition(from, 'unloadPoint') ?? getComponentCenter(from);
     const end = getComponentPortPosition(to, 'loadPoint') ?? getComponentCenter(to);
@@ -57,7 +59,11 @@ export function getConnectionSegmentMove(route, index, {length, angle}, item) {
     const nodes = [...route.nodes];
     const visibleLength = span => {
         nodes[nodeIndex] = pointAt(span);
-        if (movesBothEnds) nodes[oppositeIndex] = nodes[nodeIndex];
+        if (movesBothEnds) {
+            const anchor = route.nodes[nodeIndex], opposite = route.nodes[oppositeIndex];
+            nodes[oppositeIndex] = {x: opposite.x + nodes[nodeIndex].x - anchor.x,
+                y: opposite.y + nodes[nodeIndex].y - anchor.y};
+        }
         return getPathParameters(nodes, {cornerRadii})?.rows[index * 2].length ?? NaN;
     };
 

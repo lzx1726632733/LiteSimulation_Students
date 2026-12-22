@@ -9,26 +9,37 @@ const { parse, compileScript, compileTemplate } = require('@vue/compiler-sfc');
 const filename = path.resolve(__dirname, '../src/components/DesignCanvas.vue');
 const source = fs.readFileSync(filename, 'utf8');
 const { descriptor } = parse(source, { filename });
+const { menuControls, singleInstanceMessages } = loadExports('config/controlMenuData.js', 'menuControls, singleInstanceMessages');
 const agvGeometry = vm.runInNewContext(fs.readFileSync(
   path.resolve(__dirname, '../src/utils/agvPath.js'), 'utf8',
-).replace(/export const /g, 'const ') + '\n;({ DEFAULT_PATH_WIDTH, AGV_PATH_DIRECTIONS, getAgvPathDirection, getPathWidth, getPathParameters, buildPathGeometry, pointOnPathSegment, tracePathGeometry, isPointInPathArea, getPathBounds, getPathGeometryBounds, distanceToPathSegment, angleOnArc })');
+).replace(/export const /g, 'const ') + '\n;({ DEFAULT_PATH_WIDTH, AGV_PATH_COLOR, AGV_PATH_STROKE_WIDTH, AGV_PATH_DIRECTIONS, getAgvPathDirection, getPathWidth, getPathParameters, buildPathGeometry, pointOnPathSegment, tracePathGeometry, isPointInPathArea, getPathBounds, getPathGeometryBounds, distanceToPathSegment, angleOnArc })');
+const warehouseUtils = loadExports('utils/warehouse.js',
+  'WAREHOUSE_TYPE,WAREHOUSE_NODES,DEFAULT_WAREHOUSE_SIZE,getWarehouseSettings,getWarehouseLayout,getWarehouseBounds,getWarehouseTrackPoints,getWarehouseCellAt,getVisibleWarehouseStock,getWarehouseStockError,storeWarehouseWorkpiece,takeWarehouseWorkpiece');
+const triangleUtils = loadExports('utils/triangleObstacle.js',
+  'TRIANGULAR_OBSTACLE_TYPE,DEFAULT_TRIANGLE_SIZE,getLocalTriangleVertices,getTriangleVertices,getTriangleChanges,getTriangleParameters,solveTriangle,orientTriangle');
+const wallUtils = loadExports('utils/rectangularWall.js',
+  'RECTANGULAR_WALL_TYPE,DEFAULT_WALL_SIZE,WALL_THICKNESS_MODES,getWallSettings,getWallGeometry,getWallOuterBounds,getWallValidationError');
 const componentAppearance = vm.runInNewContext(fs.readFileSync(
   path.resolve(__dirname, '../src/utils/componentAppearance.js'), 'utf8',
 ).replace(/^import .*;\r?$/gm, '').replace(/export const /g, 'const ') +
-  '\n;({RECTANGULAR_OBSTACLE_TYPE,CIRCULAR_OBSTACLE_TYPE,OBSTACLE_COMPONENT_TYPES,MIN_CIRCLE_RADIUS,getCircleRadius,RESIZABLE_COMPONENT_TYPES,RESIZABLE_COMPONENT_TYPES_WITHOUT_PORTS,PRODUCTION_COMPONENT_TYPES,DEFAULT_COMPONENT_SHADOW_COLORS,DEFAULT_COMPONENT_SIZES,getDefaultShadowColor})', {});
+  '\n;({RECTANGULAR_OBSTACLE_TYPE,CIRCULAR_OBSTACLE_TYPE,OBSTACLE_COMPONENT_TYPES,MIN_CIRCLE_RADIUS,getCircleRadius,RESIZABLE_COMPONENT_TYPES,RESIZABLE_COMPONENT_TYPES_WITHOUT_PORTS,PRODUCTION_COMPONENT_TYPES,DEFAULT_COMPONENT_SHADOW_COLORS,DEFAULT_COMPONENT_SIZES,getDefaultShadowColor})', {...triangleUtils, ...wallUtils, ...warehouseUtils});
 const shapeGeometry = loadExports('utils/shapeGeometry.js', 'shapePresets,shapePoints,pointBounds,polygonPatch,edgeParameters,editEdge,fixedVertices,insideOutline,convexParts,nearestBoundary,shapeIconPosition');
 const stations = vm.runInNewContext(fs.readFileSync(
   path.resolve(__dirname, '../src/utils/stations.js'), 'utf8',
 ).replace(/^import .*;\r?$/gm, '').replace(/export const /g, 'const ') +
-  '\n;({ STATION_TYPES, DEFAULT_STATION_SIZE, getStationType, getNextStationIndex, getComponentBounds, getComponentCenter, getComponentFootprint, getComponentQuarterTurns, getComponentRotationDegrees, getShapeOutline })', {...componentAppearance, ...shapeGeometry});
+  '\n;({ STATION_TYPES, DEFAULT_STATION_SIZE, getStationType, getNextStationIndex, getComponentBounds, getComponentCenter, getComponentFootprint, getComponentQuarterTurns, getComponentRotationDegrees, getShapeOutline })', {...componentAppearance, ...shapeGeometry, ...triangleUtils, ...wallUtils, ...warehouseUtils});
+const warehouseDrawing = vm.runInNewContext(fs.readFileSync(
+  path.resolve(__dirname, '../src/utils/warehouseDrawing.js'), 'utf8',
+).replace(/^import .*;\r?$/gm, '').replace(/export function /g, 'function ') + '\n;({drawWarehousePlan})', {...agvGeometry, ...stations});
 const canvasGeometryUtils = vm.runInNewContext(fs.readFileSync(
   path.resolve(__dirname, '../src/utils/canvasGeometry.js'), 'utf8',
-).replace(/export function /g, 'function ') + '\n;({encloseCanvasBounds})');
+).replace(/export function /g, 'function ') +
+  '\n;({encloseCanvasBounds})');
 const componentCollision = vm.runInNewContext(fs.readFileSync(
   path.resolve(__dirname, '../src/utils/componentCollision.js'), 'utf8',
 ).replace(/^import .*;\r?$/gm, '').replace(/export function /g, 'function ') +
-  '\n;({distanceToCollisionFootprint,getCollisionFootprint,getContactNormals,footprintsOverlap,hasComponentCollision,resolveComponentDrag})',
-{...stations, ...componentAppearance, ...shapeGeometry});
+  '\n;({distanceToCollisionFootprint,getCollisionFootprint,getContactNormals,footprintsOverlap,hasComponentCollision,hasTriangleVertexSweepCollision,resolveComponentDrag})',
+{...stations, ...componentAppearance, ...shapeGeometry, ...triangleUtils, ...wallUtils, ...warehouseUtils});
 test('station defaults to a point junction while retaining editable dimensions', () => {
   const node = {type: 'node', x: 5, y: 6, width: 4, height: 2};
   assert.equal(stations.getStationType(node).value, 'junction');
@@ -151,7 +162,7 @@ const componentPorts = vm.runInNewContext(fs.readFileSync(
   path.resolve(__dirname, '../src/utils/componentPorts.js'), 'utf8',
 ).replace(/^import .*;\r?$/gm, '').replace(/export (const|function) /g, '$1 ') +
   '\n;({COMPONENT_PORT_COLORS,areComponentPortsEnabled,setComponentPortsEnabled,getComponentPorts,getComponentPortOffset,getComponentPortPosition,isValidComponentPortOffset,setComponentPortOffset,getLocalComponentPorts,fitComponentPorts,getAgvEndpointPosition,resolveAgvPortKey,formatAgvEndpointLabel})',
-{...stations, ...componentAppearance, ...shapeGeometry});
+{...stations, ...componentAppearance, ...shapeGeometry, ...warehouseUtils});
 const {alignBounds, alignPolygonEdges, findPortMidpoint} = vm.runInNewContext(fs.readFileSync(
   path.resolve(__dirname, '../src/utils/alignment.js'), 'utf8',
 ).replace(/export const /g, 'const ') + '\n;({alignBounds, alignPolygonEdges, findPortMidpoint})');
@@ -171,14 +182,30 @@ const registryApi = vm.runInNewContext(fs.readFileSync(
 const connectionGeometry = vm.runInNewContext(fs.readFileSync(
   path.resolve(__dirname, '../src/utils/connectionLine.js'), 'utf8',
 ).replace(/^import .*;\r?$/gm, '').replace(/export (const|function) /g, '$1 ') +
-  '\n;({DEFAULT_WORKPIECE_SPEED,getConveyorWidth,getConnectionGeometry,getEditableRouteGeometry,getConnectionSegmentMove})', {...stations, ...componentAppearance, ...componentPorts, ...agvGeometry});
+  '\n;({DEFAULT_WORKPIECE_SPEED,getConveyorWidth,getConnectionGeometry,getEditableRouteGeometry,getConnectionSegmentMove})', {...stations, ...componentAppearance, ...componentPorts, ...agvGeometry, ...warehouseUtils});
+const wallRouteUtils = vm.runInNewContext(fs.readFileSync(
+  path.resolve(__dirname, '../src/utils/wallRoutes.js'), 'utf8',
+).replace(/^import .*;\r?$/gm, '').replace(/export function /g, 'function ') +
+  '\n;({hasWallRouteCollision})', {...agvGeometry, ...connectionGeometry, ...componentCollision, ...wallUtils, ...warehouseUtils});
 
-const propertyConfig = vm.runInNewContext(['common', 'station', 'controls', 'index'].map(name =>
+const agvConfigurationUtils = vm.runInNewContext(fs.readFileSync(
+  path.resolve(__dirname, '../src/utils/agvConfiguration.js'), 'utf8',
+).replace(/^import .*;\r?$/gm, '').replace(/export (const|function) /g, '$1 ') +
+  '\n;({AGV_CONFIGURATION_TYPE,AGV_COUNT_PER_STATION,createAgvRow,canParkAgv,findAgvConfiguration,getAgvRowsError,isAgvParkingStation,isValidAgvRange})',
+{...stations, ...shapeGeometry, ...workstationProperties});
+const agvNetworkUtils = vm.runInNewContext(fs.readFileSync(
+  path.resolve(__dirname, '../src/utils/agvNetwork.js'), 'utf8',
+).replace(/^import .*;\r?$/gm, '').replace(/export (const|function) /g, '$1 ') +
+  '\n;({getAgvEndpointId,getAgvNetwork,getShortestAgvRoutes,getShortestAgvPath,getCustomAgvRouteLength,getCustomAgvRoutesError,getWarehouseTrackId})',
+{...agvGeometry, ...componentPorts, ...warehouseUtils});
+
+const propertyConfig = vm.runInNewContext(['common', 'station', 'agvConfiguration', 'controls', 'index'].map(name =>
   fs.readFileSync(path.resolve(__dirname, '../src/config/properties', name + '.js'), 'utf8')
-    .replace(/^import .*;\r?$/gm, '').replace('export default ', 'const station = ')
+    .replace(/^import .*;\r?$/gm, '').replace('export default ', `const ${name} = `)
     .replace(/export (const|function) /g, '$1 ')
 ).join('\n') + '\n;({getPropertyDefinition, supportsPropertyDialog})', {
-  ...stations, ...componentAppearance, ...connectionGeometry, getComponentLabel: item => item.displayName || item.name,
+  ...stations, ...componentAppearance, ...connectionGeometry, ...agvConfigurationUtils, ...triangleUtils, ...wallUtils, ...warehouseUtils,
+  getComponentLabel: item => item.displayName || item.name,
 });
 
 // Run the actual component handlers with Vue reactivity and a small DOM/canvas stub.
@@ -238,11 +265,13 @@ function createCanvas(items = [], onPlacementDone, handlers = {}) {
 
     ...stations, ...shapeGeometry,
     ...propertyConfig,
-    ...canvasGeometryUtils,
+    ...canvasGeometryUtils, ...triangleUtils, ...wallUtils, ...wallRouteUtils,
+    ...warehouseUtils, ...warehouseDrawing,
     ...componentCollision,
     ...componentAppearance,
+    singleInstanceMessages,
 
-    ...componentPorts,
+    ...componentPorts, ...agvConfigurationUtils,
     ...connectionGeometry,
     alignBounds, alignPolygonEdges, findPortMidpoint,
     ...vue, document, defineProps: () => props, defineEmits: () => emit, defineExpose() {},
@@ -299,6 +328,294 @@ const buffer = (overrides = {}) => ({
   unloadPoint: overrides.unloadPoint ?? {x: 0, y: 0},
 });
 const near = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-8, `${actual} != ${expected}`);
+
+test('warehouse plan reflects every row and depth and rotates its dashed rail with the racks', () => {
+  const {getWarehouseLayout} = warehouseUtils;
+  const vertical = getWarehouseLayout({warehouseSettings: {depth: 2}});
+  near(vertical.height, 24);
+  near(vertical.width, 4.7);
+  assert.equal(vertical.racks.length, 2);
+  for (const rack of vertical.racks) assert.deepEqual([rack.xCells, rack.yCells], [2, 20]);
+  near(vertical.track.start.x, vertical.width / 2);
+  const horizontal = getWarehouseLayout({warehouseSettings: {direction: 'x', depth: 2, trackPosition: 'left'}});
+  for (const rack of horizontal.racks) assert.deepEqual([rack.xCells, rack.yCells], [20, 2]);
+  near(horizontal.track.start.y, horizontal.height);
+  near(horizontal.track.end.x, 24);
+  assert.equal(getWarehouseLayout({warehouseSettings: {rows: 1}}).racks.length, 1);
+  assert.equal(getWarehouseLayout({warehouseSettings: {levels: 50, unitHeight: 3}}).height, 24);
+  assert.equal(warehouseUtils.getWarehouseSettings({warehouseSettings: {depth: 6, rowSpacing: 0.4}}).depth, 1);
+
+  const strokes = [];
+  const ctx = new Proxy({
+    setLineDash(dash) { this.dash = dash; },
+    stroke() { strokes.push({color: this.strokeStyle, width: this.lineWidth, dash: this.dash}); },
+  }, {get: (target, key) => target[key] ?? (() => {})});
+  warehouseDrawing.drawWarehousePlan(ctx, horizontal, {left: 0, top: 0, scale: 10});
+  assert.equal(strokes.at(-1).color, agvGeometry.AGV_PATH_COLOR);
+  assert.equal(strokes.at(-1).width, agvGeometry.AGV_PATH_STROKE_WIDTH);
+  assert.equal(strokes.at(-1).dash.length, 2);
+});
+
+test('warehouse settings use rack footprints and support undo', () => {
+  const workspace = loadComponent('WorkspaceLayout', {},
+    'placedComponents, handleComponentPlaced, openComponentProperties, stageComponentProperties, applyComponentProperties, undoCanvasEdit');
+  const item = {id: 'warehouse', type: 'warehouse', x: -1.55, y: -12, ...warehouseUtils.DEFAULT_WAREHOUSE_SIZE};
+  workspace.handleComponentPlaced(item);
+  const warehouseFootprint = componentCollision.getCollisionFootprint(item);
+  const insideAisle = componentCollision.getCollisionFootprint(buffer({x: -0.25, y: 0, width: 0.5, height: 0.5}));
+  const insideRack = componentCollision.getCollisionFootprint(buffer({x: -1.5, y: 0, width: 0.5, height: 0.5}));
+  assert.equal(componentCollision.footprintsOverlap(warehouseFootprint, insideAisle), false);
+  assert.equal(componentCollision.footprintsOverlap(warehouseFootprint, insideRack), true);
+
+  workspace.openComponentProperties(item.id);
+  workspace.stageComponentProperties({id: item.id, warehouseSettings: {direction: 'x'}});
+  assert.equal(workspace.applyComponentProperties().error, undefined);
+  assert.equal(item.warehouseSettings.direction, 'x');
+  near(stations.getComponentFootprint(item).width, 24);
+  workspace.undoCanvasEdit();
+  assert.equal(workspace.placedComponents.value[0].warehouseSettings.direction, 'y');
+});
+
+test('warehouse nodes accept AGV routes at both track ends and stay attached when the rack turns', async t => {
+  const warehouse = {id: 'rack', type: 'warehouse', name: '立体仓库', index: 1, x: 0, y: 0,
+    warehouseSettings: {direction: 'x', columns: 4}};
+  const [start, end] = warehouseUtils.getWarehouseTrackPoints(warehouse);
+  const station = {id: 'junction', type: 'node', name: '路径节点', index: 1, x: -2, y: start.y};
+  const c = createCanvas([warehouse, station]);
+  t.after(() => c.dispose());
+  for (const point of [start, end]) assert.equal(c.api.findConnectionPort(point), null);
+  const conveyor = {type: 'connectionLine', fromId: station.id, toId: warehouse.id};
+  assert.equal(connectionGeometry.getConnectionGeometry(conveyor, c.props.placedComponents), null);
+  c.props.activeControl = {type: 'AGVpath'};
+  await vue.nextTick();
+  await c.api.handleMouseDown(c.pointer(station.x, station.y));
+  await c.api.handleMouseDown(c.pointer(start.x, start.y));
+  const path = c.props.placedComponents.at(-1);
+  assert.equal(path.toPort, 'warehouseStart');
+  assert.match(path.toName, /仓库节点1/);
+  const {getAgvNetwork, getAgvEndpointId, getShortestAgvRoutes, getShortestAgvPath, getWarehouseTrackId} = agvNetworkUtils;
+  const network = getAgvNetwork(c.props.placedComponents);
+  const endId = getAgvEndpointId(warehouse.id, 'warehouseEnd');
+  const routes = getShortestAgvRoutes(network);
+  assert.equal(getShortestAgvPath(routes, station.id, endId).join(','), [path.id, getWarehouseTrackId(warehouse.id)].join(','));
+  assert.equal(network.outgoing.get(endId)[0].toId, getAgvEndpointId(warehouse.id, 'warehouseStart'));
+  const workspace = loadComponent('WorkspaceLayout', {}, 'placedComponents, handleUpdateComponentProperties');
+  workspace.placedComponents.value = c.props.placedComponents;
+  workspace.handleUpdateComponentProperties({id: warehouse.id, warehouseSettings: {direction: 'y'}});
+  const [newStart] = warehouseUtils.getWarehouseTrackPoints(warehouse);
+  near(path.nodes.at(-1).x, newStart.x);
+  near(path.nodes.at(-1).y, newStart.y);
+  assert.equal(path.toPort, 'warehouseStart');
+});
+
+test('AGV warehouse transfers assign addresses, stack within capacity, and expose each selected floor', () => {
+  const w = loadComponent('WorkspaceLayout', {},
+    'placedComponents, handleComponentPlaced, handleUpdateComponentProperties, transferAgvWarehouseWorkpiece, openComponentProperties, stageComponentProperties, applyComponentProperties');
+  const item = {id: 'rack', type: 'warehouse', x: 0, y: 0, warehouseSettings: {columns: 2, depth: 2, cellCapacity: 2}};
+  w.handleComponentPlaced(item);
+  const transfer = fields => w.transferAgvWarehouseWorkpiece({warehouseId: item.id, portKey: 'warehouseStart', ...fields});
+  const deposit = (id, address) => transfer({workpiece: {id}, address});
+  const address = {level: 2, row: 2, depth: 2, column: 2};
+  assert.match(transfer({portKey: 'loadPoint', workpiece: {id: 'wrong'}}).error, /仓库节点/);
+  assert.equal(deposit('bottom').location.level, 1);
+  assert.equal(deposit('upper-1', address).location.stack, 1);
+  assert.equal(deposit('upper-2', address).location.stack, 2);
+  assert.match(deposit('upper-3', address).error, /已满/);
+  assert.match(deposit('upper-2', {...address, column: 1}).error, /已在仓库/);
+  assert.match(deposit('out-of-range', {...address, depth: 3}).error, /超出范围/);
+  assert.equal(warehouseUtils.getVisibleWarehouseStock(item)[0].level, 1);
+  w.handleUpdateComponentProperties({id: item.id, warehouseSettings: {displayLevel: 2}});
+  const [visible] = warehouseUtils.getVisibleWarehouseStock(item);
+  assert.equal(visible.count, 2);
+  const layout = warehouseUtils.getWarehouseLayout(item);
+  const rack = layout.racks[1];
+  const hit = warehouseUtils.getWarehouseCellAt(item, {x: item.x + rack.x + .1, y: item.y + rack.y + 1.3});
+  assert.deepEqual(JSON.parse(JSON.stringify(hit)), {...address, count: 2, capacity: 2});
+  w.openComponentProperties(item.id);
+  w.stageComponentProperties({id: item.id, warehouseSettings: {levels: 1}});
+  assert.match(w.applyComponentProperties().error, /在库工件/);
+  w.handleUpdateComponentProperties({id: item.id, warehouseSettings: {cellCapacity: 1}});
+  assert.equal(item.warehouseSettings.cellCapacity, 2);
+  assert.match(transfer({workpieceId: 'upper-1'}).error, /先取出/);
+  assert.equal(transfer({workpieceId: 'upper-2', portKey: 'warehouseEnd'}).location.stack, 2);
+  assert.equal(transfer({workpieceId: 'upper-1'}).workpiece.id, 'upper-1');
+  assert.equal(w.applyComponentProperties().error, undefined);
+  assert.equal(item.warehouseSettings.displayLevel, 1);
+  assert.equal(item.warehouseStock.length, 1);
+});
+
+test('AGV configuration is unique and saves one vehicle per eligible parking station', () => {
+  const workspace = loadComponent('WorkspaceLayout', {getComponentLabel: item => item.name},
+    'placedComponents, handleComponentPlaced, openComponentProperties, stageComponentProperties, applyComponentProperties, handleRemoveComponent, undoCanvasEdit, logs');
+  const config = {id: 'fleet', type: 'AGVconfiguration', name: 'AGV配置', index: 1, x: -8, y: 0, width: 3, height: 3};
+  workspace.handleComponentPlaced(config);
+  workspace.handleComponentPlaced({...config, id: 'duplicate', x: -14});
+  assert.equal(workspace.placedComponents.value.length, 1);
+  assert.match(workspace.logs.value.at(-1), /只能有一个 AGV 配置/);
+
+  const station = {id: 'park', type: 'node', stationType: 'parking', name: '停靠站点', index: 1, x: 0, y: 0, width: 3, height: 3};
+  workspace.handleComponentPlaced(station);
+  workspace.openComponentProperties(config.id);
+  const row = agvConfigurationUtils.createAgvRow(station.id);
+  assert.equal(row.count, 1);
+  assert.deepEqual([row.emptyAcceleration, row.loadedAcceleration], [0, 0]);
+  assert.deepEqual([row.loadTime, row.unloadTime], [0, 0]);
+  workspace.stageComponentProperties({id: config.id, agvRows: [row, row]});
+  assert.match(workspace.applyComponentProperties().error, /停靠站点已被选用/);
+  workspace.stageComponentProperties({id: config.id, agvRows: [{...row, length: 4000}]});
+  assert.match(workspace.applyComponentProperties().error, /放不下一辆 AGV/);
+  workspace.stageComponentProperties({id: config.id, agvRows: [{...row, loadTime: -1}]});
+  assert.match(workspace.applyComponentProperties().error, /装载时间参数无效/);
+  workspace.stageComponentProperties({id: config.id, agvRows: [{...row, unloadTime: {distribution: 'normal', parameters: [20, 0]}}]});
+  assert.match(workspace.applyComponentProperties().error, /卸载时间参数无效/);
+  workspace.stageComponentProperties({id: config.id, agvRows: [{...row, emptyAcceleration: -1}]});
+  assert.match(workspace.applyComponentProperties().error, /加速度都须大于或等于 0/);
+  const {loadTime, unloadTime, emptyAcceleration, loadedAcceleration, ...legacyRow} = row;
+  workspace.stageComponentProperties({id: config.id, agvRows: [{...legacyRow, agvType: ' AGV-A ', count: 8, unloadTime: 2.5}]});
+  assert.equal(workspace.applyComponentProperties().error, undefined);
+  assert.equal(config.agvRows[0].count, 1);
+  assert.equal(config.agvRows[0].agvType, 'AGV-A');
+  assert.deepEqual([config.agvRows[0].emptyAcceleration, config.agvRows[0].loadedAcceleration], [0, 0]);
+  assert.deepEqual([config.agvRows[0].loadTime, config.agvRows[0].unloadTime], [0, 2.5]);
+  workspace.stageComponentProperties({id: config.id, agvRows: [{...config.agvRows[0], emptyAcceleration: 1.2,
+    loadedAcceleration: 0.8, loadTime: {distribution: 'uniform', parameters: [1, 3]}}]});
+  assert.equal(workspace.applyComponentProperties().error, undefined);
+  assert.deepEqual([config.agvRows[0].emptyAcceleration, config.agvRows[0].loadedAcceleration], [1.2, 0.8]);
+  assert.equal(config.agvRows[0].loadTime.distribution, 'uniform');
+  assert.equal(config.agvRows[0].loadTime.parameters.join(', '), '1, 3');
+  assert.equal(config.agvRows[0].unloadTime, 2.5);
+  workspace.handleRemoveComponent(station.id);
+  assert.equal(config.agvRows.length, 0);
+  workspace.undoCanvasEdit();
+  assert.equal(workspace.placedComponents.value.find(item => item.id === config.id).agvRows[0].stationId, station.id);
+});
+
+test('the process sheet has a shaded rectangle and is unique when placed or pasted', async t => {
+  const c = createCanvas();
+  t.after(() => c.dispose());
+  c.props.activeControl = menuControls.commonControl.find(item => item.type === 'processSheet');
+  await c.api.handleMouseDown(c.pointer(0, 0));
+  const [sheet] = c.props.placedComponents;
+  assert.equal(sheet.type, 'processSheet');
+  assert.equal(componentPorts.getComponentPorts(sheet).length, 0);
+  const colors = [];
+  const ctx = c.element.getContext('2d');
+  ctx.fillRect = () => colors.push(ctx.fillStyle);
+  c.api.drawGridNow();
+  assert.ok(colors.includes('#e0f2fe'));
+
+  c.api.handleMouseMove(c.pointer(6, 0));
+  assert.equal(c.api.showCursor.value, false);
+  await c.api.handleMouseDown(c.pointer(6, 0));
+  assert.equal(c.props.placedComponents.length, 1);
+  assert.match(c.events.at(-1).value, /只能有一个工序表/);
+
+  const workspace = loadComponent('WorkspaceLayout', {}, 'placedComponents, handleComponentPlaced, designCanvas, pasteComponents, logs');
+  workspace.handleComponentPlaced({...sheet});
+  workspace.designCanvas.value = {finishCanvasDrag() {}, prepareCopies: c.api.prepareCopies, revealCopies() {}};
+  workspace.pasteComponents(JSON.stringify([sheet]));
+  assert.equal(workspace.placedComponents.value.length, 1);
+  assert.match(workspace.logs.value.at(-1), /只能有一个工序表/);
+});
+
+test('the AGV network includes enabled and shared ports and calculates shortest routes', () => {
+  const station = {id: 'park', type: 'node', stationType: 'parking', x: 0, y: 0};
+  const shared = buffer({id: 'shared', x: 3, agvPortsEnabled: true,
+    agvLoadPoint: {x: 0, y: 0}, agvUnloadPoint: {x: 0, y: 0}});
+  const partial = buffer({id: 'partial', x: 7, agvLoadPointEnabled: true, agvUnloadPointEnabled: false});
+  const path1 = {id: 'first', type: 'AGVpath', fromId: 'park', toId: 'shared', toPort: 'agv',
+    nodes: [{x: 0, y: 0}, {x: 4, y: 0}]};
+  const path2 = {id: 'second', type: 'AGVpath', fromId: 'shared', fromPort: 'agv', toId: 'partial',
+    toPort: 'agvLoadPoint', nodes: [{x: 4, y: 0}, {x: 8, y: 0}]};
+  const {getAgvNetwork, getAgvEndpointId, getShortestAgvRoutes, getShortestAgvPath} = agvNetworkUtils;
+  const network = getAgvNetwork([station, shared, partial, path1, path2]);
+  const destination = getAgvEndpointId(partial.id, 'agvLoadPoint');
+  assert.equal(network.endpoints.length, 3);
+  assert.equal(getShortestAgvPath(getShortestAgvRoutes(network), station.id, destination).join(','), 'first,second');
+});
+
+test('pasting an AGV configuration remaps copied stations and routes and skips a duplicate configuration', () => {
+  const workspace = loadComponent('WorkspaceLayout', {}, 'placedComponents, designCanvas, pasteComponents, logs');
+  const c = createCanvas();
+  workspace.designCanvas.value = {finishCanvasDrag() {}, prepareCopies: c.api.prepareCopies, revealCopies() {}};
+  workspace.placedComponents.value.push(buffer({id: 'component-1'}));
+  const snapshot = JSON.stringify([
+    {id: 'component-1', type: 'AGVconfiguration', index: 1, x: -8, y: 0, width: 3, height: 3,
+      agvRows: [agvConfigurationUtils.createAgvRow('a')], agvCustomRoutes: [{name: 'route', fromId: 'a', toId: 'b', pathIds: ['p']}]},
+    {id: 'a', type: 'node', stationType: 'parking', index: 1, x: 0, y: 0, width: 3, height: 3},
+    {id: 'b', type: 'node', stationType: 'junction', index: 1, x: 5, y: 0, width: 3, height: 3},
+    {id: 'p', type: 'AGVpath', index: 1, fromId: 'a', toId: 'b', nodes: [{x: 0, y: 0}, {x: 5, y: 0}]},
+  ]);
+  workspace.pasteComponents(snapshot);
+  const [, configuration, station, , route] = workspace.placedComponents.value;
+  assert.equal(configuration.agvRows[0].stationId, station.id);
+  assert.equal(configuration.agvCustomRoutes[0].fromId, station.id);
+  assert.equal(configuration.agvCustomRoutes[0].pathIds[0], route.id);
+
+  workspace.pasteComponents(snapshot);
+  assert.equal(workspace.placedComponents.value.filter(item => item.type === 'AGVconfiguration').length, 1);
+  assert.match(workspace.logs.value.at(-1), /只能有一个 AGV 配置/);
+  c.dispose();
+});
+
+test('canvas placement and dragging use the requested positions at distant coordinates', async t => {
+  const c = createCanvas();
+  t.after(() => c.dispose());
+  c.props.activeControl = {type: 'buffer', name: '缓冲区', icon: 'buffer.svg'};
+
+  c.api.handleMouseMove(c.pointer(26, 0));
+  assert.equal(c.api.showCursor.value, true);
+  near(c.api.cursorX.value, 26);
+  await c.api.handleMouseDown(c.pointer(26, 0));
+  assert.equal(c.props.placedComponents.length, 1);
+  const [item] = c.props.placedComponents;
+  near(stations.getComponentCenter(item).x, 26);
+
+  c.props.activeControl = null;
+  await c.api.handleMouseDown(c.pointer(26, 0));
+  c.api.handleMouseMove(c.pointer(-28, 0, {altKey: true}));
+  c.api.handleMouseUp(c.pointer(-28, 0));
+  near(stations.getComponentCenter(item).x, -28);
+});
+
+test('triangular obstacles keep three vertices and apply their v4 side-length editor around the same center', () => {
+  const workspace = loadComponent('WorkspaceLayout', {}, 'placedComponents, handleUpdateComponentPosition, openDialog, saveDialog, undoCanvasEdit');
+  const triangle = {id: 'triangle', type: 'triangularObstacle', x: 0, y: 0, ...triangleUtils.DEFAULT_TRIANGLE_SIZE};
+  workspace.placedComponents.value.push(triangle);
+  const item = workspace.placedComponents.value[0];
+  workspace.handleUpdateComponentPosition({id: item.id, triangleVertex: {index: 0, point: {x: 2, y: 4}}});
+  near(triangleUtils.getTriangleVertices(item)[0].y, 4);
+  const center = stations.getComponentCenter(item);
+  const {vertices} = triangleUtils.solveTriangle({side1: 3, side2: 4, side3: 5});
+  workspace.openDialog({itemId: item.id, dialogType: 'triangle-definition'});
+  workspace.saveDialog({itemId: item.id, dialogType: 'triangle-definition', properties: {triangleVertices: vertices}});
+  near(triangleUtils.getTriangleParameters(item.triangleVertices).side3, 5);
+  near(stations.getComponentCenter(item).x, center.x);
+  near(stations.getComponentCenter(item).y, center.y);
+  workspace.undoCanvasEdit();
+  near(triangleUtils.getTriangleVertices(workspace.placedComponents.value[0])[0].y, 4);
+});
+
+test('rectangular walls leave the interior and exits open and reject exit edits that block a route', () => {
+  const wall = {id: 'wall', type: 'rectangularWall', x: 0, y: 0, width: 40, height: 24};
+  const route = {id: 'route', type: 'AGVpath', nodes: [{x: 5, y: 20}, {x: 5, y: 26}]};
+  const solidRoute = {...route, nodes: [{x: 15, y: 20}, {x: 15, y: 26}]};
+  assert.equal(wallRouteUtils.hasWallRouteCollision([wall], [route]), false);
+  assert.equal(wallRouteUtils.hasWallRouteCollision([wall], [solidRoute]), true);
+  const circle = {id: 'circle', type: 'circularObstacle', x: 10, y: 10, width: 2, height: 2};
+  const wallFootprint = componentCollision.getCollisionFootprint(wall);
+  const circleFootprint = componentCollision.getCollisionFootprint(circle);
+  assert.equal(componentCollision.footprintsOverlap(wallFootprint, circleFootprint), false);
+  near(componentCollision.resolveComponentDrag([circleFootprint], [wallFootprint], {x: -20, y: 0}).x, -10);
+
+  const workspace = loadComponent('WorkspaceLayout', {}, 'placedComponents, openDialog, saveDialog, validateObstacleDefinition');
+  workspace.placedComponents.value.push(wall, route);
+  workspace.openDialog({itemId: wall.id, dialogType: 'wall-exits'});
+  assert.match(workspace.validateObstacleDefinition({wallExits: []}), /挡住/);
+  workspace.saveDialog({itemId: wall.id, dialogType: 'wall-exits',
+    properties: {wallExits: [{side: 'top', width: 4, reference: 'left', distance: 5}]}});
+  assert.equal(wall.wallExits[0].width, 4);
+});
 
 test('straight AGV lines ignore legacy width and use an explicit picking margin', () => {
   const route = { nodes: [{ x: 0, y: 0 }, { x: 10, y: 0 }], pathWidth: 2 };
@@ -1443,11 +1760,13 @@ function loadComponent(name, bindings, exposed) {
 
     ...stations, ...shapeGeometry,
     ...propertyConfig,
-    ...canvasGeometryUtils,
+    ...triangleUtils, ...wallUtils, ...wallRouteUtils,
+    ...warehouseUtils,
     ...componentCollision,
     ...componentAppearance,
+    singleInstanceMessages,
 
-    ...componentPorts,
+    ...componentPorts, ...agvConfigurationUtils, ...agvNetworkUtils,
     ...registryApi, ...inputRules, ...workstationProperties, ...connectionGeometry,
     createBootstrapTooltipDirective: () => ({}),
     AssemblyBufferProperties: {}, AssemblyTableProperties: {}, DisassemblyTableProperties: {},
@@ -3579,13 +3898,17 @@ test('all non-route controls can stage geometry, discard it and apply it indepen
     for (const save of [false, true]) {
       workspace.openComponentProperties(item.id);
       workspace.stageComponentProperties(changes);
-      assert.deepEqual({...stations.getComponentCenter(workspace.componentPropertiesDraft.value)}, {x: 10, y: -5}, type);
+      const draftCenter = stations.getComponentCenter(workspace.componentPropertiesDraft.value);
+      near(draftCenter.x, 10);
+      near(draftCenter.y, -5);
       assert.equal(JSON.stringify(item), before, type);
       if (save) assert.equal(workspace.applyComponentProperties().error, undefined, type);
       workspace.closeComponentProperties();
       if (!save) assert.equal(JSON.stringify(item), before, type);
     }
-    assert.deepEqual({...stations.getComponentCenter(item)}, {x: 10, y: -5}, type);
+    const center = stations.getComponentCenter(item);
+    near(center.x, 10);
+    near(center.y, -5);
     if (changes.portAvailability) {
       assert.deepEqual([item.width, item.height, item.rotationAngle], [4, 2, 30], type);
       assert.equal(componentPorts.areComponentPortsEnabled(item, changes.portAvailability.key), true, type);

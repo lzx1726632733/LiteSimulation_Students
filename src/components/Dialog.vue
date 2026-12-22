@@ -123,6 +123,7 @@ const isConnectionRadiusEditor = computed(() => props.dialogType === 'connection
     (props.item?.type === 'connectionLine' || props.item?.type === 'AGVpath'));
 
 const initialNumericInput = ref(null);
+
 const isConnectionSegmentEditor = computed(() => props.dialogType === 'connection-segment');
 const roundRouteParameter = value => Number.isFinite(value) ? Number(value.toFixed(2)) : value;
 const segmentDraft = reactive({length: roundRouteParameter(props.connectionSegment?.length) ?? '', angle: roundRouteParameter(props.connectionSegment?.angle) ?? ''});
@@ -341,11 +342,9 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
-.rule-error { margin: 6px 8px 0; color: #b91c1c; }
 .numeric-dialog-form { display: grid; align-content: start; gap: 8px; flex: 1; padding: 16px 12px; overflow: auto; }
 .numeric-dialog-form input { width: 100%; min-width: 0; box-sizing: border-box; padding: 5px 8px; border: 1px solid #d1d5db; border-radius: 4px; font: inherit; }
 .numeric-dialog-form p { margin: 0; overflow-wrap: anywhere; }
-.canvas-size-field { display: grid; grid-template-columns: 3em minmax(0, 1fr) auto; align-items: center; gap: 8px; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .floating-dialog {
     position: fixed;

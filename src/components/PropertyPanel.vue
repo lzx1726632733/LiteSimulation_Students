@@ -12,11 +12,12 @@
 
             <!-- 侧边属性面板 -->
             <div v-else-if="definition" class="prop-list" :key="selectedItem.id">
-                <details v-for="group in definition.groups" :key="group.id" class="prop-section accordion" :open="group.expanded">
+                <details v-for="group in definition.panelGroups ?? definition.groups" :key="group.id" class="prop-section accordion" :open="group.expanded">
                     <summary class="section-title">{{ group.label }}</summary>
                     <div class="accordion-body" tabindex="0">
                         <PropertyRenderer :item="selectedItem" :group="group" live :components="placedComponents"
-                                          @change="updateField" @open-dialog="emit('open-dialog', $event)"/>
+                                          @change="updateField" @open-dialog="emit('open-dialog', $event)"
+                                          @open-component-properties="emit('open-component-properties', $event)"/>
                     </div>
                 </details>
             </div>
@@ -41,7 +42,7 @@ const props = defineProps({
         default: () => [],
     },
 });
-const emit = defineEmits(["update-component-properties", "update-component-position", "open-dialog"]);
+const emit = defineEmits(["update-component-properties", "update-component-position", "open-dialog", "open-component-properties"]);
 const definition = computed(() => getPropertyDefinition(props.selectedItem?.type));
 function updateField(changes) {
     const item = props.selectedItem;

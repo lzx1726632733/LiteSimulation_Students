@@ -24,9 +24,16 @@
                 @click="handleCanvasClick"
             ></canvas>
             <div v-if="portHint" class="port-hint" role="tooltip"
-                 :style="portPopupStyle(portHint.point, 166, 56)">
-                <div v-if="portHint.conveyor.length === 2">传送带上下料共用点</div>
-                <div v-if="portHint.agv.length === 2">AGV 上下料共用点</div>
+                 :style="portPopupStyle(portHint.point, portHint.cell ? 204 : 166, 56)">
+                <template v-if="portHint.cell">
+                    <div>第 {{ portHint.cell.level }} 层 · 第 {{ portHint.cell.row }} 行 · 深位 {{ portHint.cell.depth }} · 第 {{ portHint.cell.column }} 列</div>
+                    <div>库存 {{ portHint.cell.count }} / {{ portHint.cell.capacity }}</div>
+                </template>
+                <div v-else-if="portHint.component.type === WAREHOUSE_TYPE">{{ portHint.agv[0].label }}</div>
+                <template v-else>
+                    <div v-if="portHint.conveyor.length === 2">传送带上下料共用点</div>
+                    <div v-if="portHint.agv.length === 2">AGV 上下料共用点</div>
+                </template>
             </div>
             <!--
                 pointercancel:	指针操作被系统中断时清理状态。
@@ -81,8 +88,18 @@ import {areComponentPortsEnabled, formatAgvEndpointLabel, getAgvEndpointPosition
     getComponentPorts, getComponentPortPosition} from "../utils/componentPorts.js";
 import {getConnectionGeometry, getConveyorWidth} from "../utils/connectionLine.js";
 import {encloseCanvasBounds} from '../utils/canvasGeometry.js';
+import {canParkAgv, findAgvConfiguration} from '../utils/agvConfiguration.js';
+import {singleInstanceMessages} from '../config/controlMenuData.js';
+import {getLocalTriangleVertices, getTriangleVertices, TRIANGULAR_OBSTACLE_TYPE} from '../utils/triangleObstacle.js';
+import {getWallGeometry, RECTANGULAR_WALL_TYPE} from '../utils/rectangularWall.js';
+import {hasWallRouteCollision} from '../utils/wallRoutes.js';
+import {getVisibleWarehouseStock, getWarehouseBounds, getWarehouseCellAt, getWarehouseLayout, getWarehouseSettings,
+    WAREHOUSE_TYPE} from '../utils/warehouse.js';
+import {drawWarehousePlan} from '../utils/warehouseDrawing.js';
 import {footprintsOverlap, getCollisionFootprint, getContactNormals, resolveComponentDrag} from "../utils/componentCollision.js";
 import {
+    AGV_PATH_COLOR,
+    AGV_PATH_STROKE_WIDTH,
     buildPathGeometry,
     pointOnPathSegment,
     distanceToPathSegment,
@@ -354,7 +371,7 @@ const cursorStyle = computed(() => {
         return "crosshair";
     }
     const resizeAxis = obstacleResize.value?.axis ?? hoveredObstacleAxis.value;
-    if (resizeAxis === 'radius') return 'crosshair';
+    if (resizeAxis === 'radius' || resizeAxis === 'vertex') return 'crosshair';
     if (resizeAxis) return resizeAxis === 'x' ? 'ew-resize' : 'ns-resize';
     return "default";
 });
@@ -603,7 +620,7 @@ const ICON_SIZE_PX = 32;
 const OBSTACLE_HATCH_PITCH = 8 * Math.SQRT2; // 45° 斜线沿垂直于线条的方向间隔 8 CSS 像素。
 const getObstacleCornerRadius = (width, height) => Math.min(3.5, width / 4, height / 4);
 
-const drawObstacle = (ctx, {x, y, width, height}, {fillColor, selected = false, preview = false, circular,
+const drawObstacle = (ctx, {x, y, width, height}, {fillColor, selected = false, preview = false, points, circular,
     handles = selected} = {}) => {
     // 只为视口中可见的部分生成斜线。
     const left = Math.max(x, -viewOffsetX.value);
@@ -619,11 +636,16 @@ const drawObstacle = (ctx, {x, y, width, height}, {fillColor, selected = false, 
         ctx.beginPath();
         if (circular) {
             ctx.arc(centerX, centerY, width / 2, 0, Math.PI * 2);
+        } else {
+            ctx.moveTo(points[0].x, points[0].y);
+            ctx.lineTo(points[1].x, points[1].y);
+            ctx.lineTo(points[2].x, points[2].y);
+            ctx.closePath();
         }
     };
 
     ctx.save();
-    if (circular) {
+    if (points || circular) {
         traceOutline();
         ctx.clip();
     }
@@ -647,7 +669,7 @@ const drawObstacle = (ctx, {x, y, width, height}, {fillColor, selected = false, 
     ctx.strokeStyle = selected || preview ? "#2566fd" : "#334155";
     ctx.lineWidth = selected ? 2 : 1;
     if (preview) ctx.setLineDash([5, 3]);
-    if (circular) {
+    if (points || circular) {
         traceOutline();
         ctx.stroke();
     } else {
@@ -655,11 +677,11 @@ const drawObstacle = (ctx, {x, y, width, height}, {fillColor, selected = false, 
     }
     if (handles) {
         const radius = getObstacleCornerRadius(width, height);
-        const handles = circular ? [
+        const handles = points ?? (circular ? [
             {x, y: centerY}, {x: x + width, y: centerY},
             {x: centerX, y}, {x: centerX, y: y + height},
         ] : [x, x + width].flatMap(cornerX =>
-            [y, y + height].map(cornerY => ({x: cornerX, y: cornerY})));
+            [y, y + height].map(cornerY => ({x: cornerX, y: cornerY}))));
         ctx.fillStyle = "#2566fd";
         ctx.beginPath();
         for (const corner of handles) {
@@ -667,8 +689,52 @@ const drawObstacle = (ctx, {x, y, width, height}, {fillColor, selected = false, 
             ctx.arc(corner.x, corner.y, radius, 0, Math.PI * 2);
         }
         ctx.fill();
+        if (points && points.every((point, index) => {
+            const next = points[(index + 1) % points.length];
+            return Math.hypot(point.x - next.x, point.y - next.y) >= 28;
+        })) {
+            const centerX = points.reduce((sum, point) => sum + point.x, 0) / 3;
+            const centerY = points.reduce((sum, point) => sum + point.y, 0) / 3;
+            ctx.font = '11px sans-serif';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            points.forEach((point, index) => {
+                const dx = point.x - centerX, dy = point.y - centerY;
+                const distance = Math.hypot(dx, dy);
+                ctx.fillText('ABC'[index], point.x + dx / distance * 11, point.y + dy / distance * 11);
+            });
+        }
     }
     ctx.restore();
+};
+
+const triangleScreenPoints = component => getTriangleVertices(component).map(point => ({
+    x: toPx(point.x), y: toScreenY(point.y),
+}));
+
+const drawWall = (ctx, wall, options) => {
+    const {parts, exitPoints} = getWallGeometry(wall);
+    for (const {x, y, width, height} of parts) {
+        drawObstacle(ctx, {x: toPx(x), y: toScreenY(y + height), width: toPx(width), height: toPx(height)},
+            {...options, handles: false});
+    }
+    ctx.save();
+    ctx.fillStyle = '#16a34a';
+    for (const point of exitPoints) {
+        ctx.beginPath();
+        ctx.arc(toPx(point.x), toScreenY(point.y), 3, 0, Math.PI * 2);
+        ctx.fill();
+    }
+    ctx.restore();
+};
+
+const drawWarehouse = (ctx, warehouse, options) => {
+    const layout = getWarehouseLayout(warehouse);
+    const bounds = getWarehouseBounds(warehouse, layout);
+    drawWarehousePlan(ctx, layout, {
+        left: toPx(bounds.x), top: toScreenY(bounds.y + bounds.height), scale: ppm.value,
+        stock: getVisibleWarehouseStock(warehouse), ...options,
+    });
 };
 
 // 绘制单个非连接线控件（普通控件 / 站点 / AGV 路径）。
@@ -679,8 +745,20 @@ const drawSingleComponent = (ctx, component) => {
         return;
     }
 
-    if (component.shape && !(component.type === 'node' && getStationType(component).value === 'junction')) {
+    if (component.type === WAREHOUSE_TYPE) {
+        drawWarehouse(ctx, component, {selected: isComponentSelected(component.id)});
+        drawComponentLabel(ctx, component);
+        return;
+    }
+    if (component.type === RECTANGULAR_WALL_TYPE) {
+        drawWall(ctx, component, {selected: isComponentSelected(component.id)});
+        drawComponentLabel(ctx, component);
+        return;
+    }
+    if (component.shape && !(component.type === 'node' && getStationType(component).value === 'junction') &&
+        component.type !== TRIANGULAR_OBSTACLE_TYPE) {
         drawCustomShape(ctx, component);
+        if (component.type === 'node') drawParkedAgv(ctx, component);
         drawComponentLabel(ctx, component);
         return;
     }
@@ -701,6 +779,7 @@ const drawSingleComponent = (ctx, component) => {
         drawObstacle(ctx, {x: px, y: py, width: pw, height: ph}, {
             fillColor: component.shadowColor,
             selected: isComponentSelected(component.id),
+            points: component.type === TRIANGULAR_OBSTACLE_TYPE ? triangleScreenPoints(component) : undefined,
             circular: component.type === CIRCULAR_OBSTACLE_TYPE,
         });
         drawComponentLabel(ctx, component);
@@ -854,7 +933,8 @@ const drawPlacedComponents = (ctx) => {
     ctx.save();
     ctx.lineWidth = 2;
     ctx.fillStyle = "#ffffff";
-    for (const {point, conveyor, agv} of portMarkers.value) {
+    for (const {component, point, conveyor, agv} of portMarkers.value) {
+        if (component.type === WAREHOUSE_TYPE) continue;
         const x = toPx(point.x), y = toScreenY(point.y);
         ctx.lineWidth = conveyor.length && agv.length ? 1 : 2;
         if (agv.length) drawPortMarker(ctx, x, y, agv, true);
@@ -864,6 +944,50 @@ const drawPlacedComponents = (ctx) => {
 };
 
 // 站点中心坐标保持不变，矩形宽高随视图比例缩放。
+const agvConfiguration = computed(() => findAgvConfiguration(props.placedComponents));
+const duplicatePlacementMessage = computed(() => {
+    const type = props.activeControl?.type;
+    const message = singleInstanceMessages.get(type);
+    return message && props.placedComponents.some(item => item.type === type) ? message : null;
+});
+const agvParkingRows = computed(() => new Map((agvConfiguration.value?.agvRows ?? []).map(row => [row.stationId, row])));
+
+function drawParkedAgv(ctx, station) {
+    const row = agvParkingRows.value.get(station.id);
+    if (!row || !canParkAgv(station, row)) return;
+    const length = toPx(row.length / 1000);
+    const width = toPx(row.width / 1000);
+    if (Math.min(length, width) < 1) return;
+
+    ctx.save();
+    ctx.translate(toPx(station.x), toScreenY(station.y));
+    ctx.rotate(getComponentRotationDegrees(station) * Math.PI / 180);
+
+    const wheelLength = length * 0.16;
+    const wheelWidth = width * 0.1;
+    const plateWidth = width * 0.8;
+    ctx.fillStyle = '#374151';
+    for (const axle of [-0.32, 0.32]) {
+        const wheelX = length * axle - wheelLength / 2;
+        ctx.fillRect(wheelX, -width / 2, wheelLength, wheelWidth);
+        ctx.fillRect(wheelX, plateWidth / 2, wheelLength, wheelWidth);
+    }
+    const rim = Math.min(length, width) * 0.065;
+    const frontRim = rim * 1.5;
+    ctx.fillStyle = '#d97706';
+    ctx.fillRect(-length / 2, -plateWidth / 2, length, plateWidth);
+    ctx.fillStyle = '#fde68a';
+    ctx.fillRect(-length / 2 + rim, -plateWidth / 2 + rim, length - rim - frontRim, plateWidth - 2 * rim);
+    ctx.fillStyle = '#991b1b';
+    const markLength = frontRim * 0.5;
+    const markWidth = plateWidth * 0.12;
+    const markX = length / 2 - (frontRim + markLength) / 2;
+    for (const side of [-0.25, 0.25]) {
+        ctx.fillRect(markX, plateWidth * side - markWidth / 2, markLength, markWidth);
+    }
+    ctx.restore();
+}
+
 const drawNodeComponent = (ctx, component) => {
     const style = getStationType(component);
     if (style.value === 'junction') {
@@ -901,6 +1025,7 @@ const drawNodeComponent = (ctx, component) => {
         ctx.strokeRect(x - 2, y - 2, width + 4, height + 4);
     }
     ctx.restore();
+    if (style.value === 'parking') drawParkedAgv(ctx, component);
     drawComponentLabel(ctx, component);
 };
 
@@ -1069,7 +1194,6 @@ const drawTempConnectionLine = (ctx) => {
 };
 
 // AGV 路径颜色
-const AGV_PATH_COLOR = "#059669";
 const AGV_PATH_COLOR_SELECTED = "#047857";
 const CORNER_RADIUS = 5;
 const CORNER_GRAB_MARGIN = 3;
@@ -1091,7 +1215,7 @@ const drawAGVPath = (ctx, pathComponent, preview = false) => {
     ctx.setLineDash([]);
     tracePathGeometry(ctx, segments, ppm.value);
     ctx.strokeStyle = selected ? AGV_PATH_COLOR_SELECTED : AGV_PATH_COLOR;
-    ctx.lineWidth = selected ? 3 : 2;
+    ctx.lineWidth = AGV_PATH_STROKE_WIDTH + Number(selected);
     ctx.stroke();
     ctx.fillStyle = "#047857";
     const direction = getAgvPathDirection(pathComponent);
@@ -1195,8 +1319,14 @@ const drawCursor = (ctx) => {
     const width = toPx(size.width);
     const height = toPx(size.height);
     const bounds = {x: cx - width / 2, y: cy - height / 2, width, height};
-    if (OBSTACLE_COMPONENT_TYPES.has(type)) {
-        drawObstacle(ctx, bounds, {preview: true, circular: type === CIRCULAR_OBSTACLE_TYPE});
+    const placement = {x: cursorX.value - size.width / 2, y: cursorY.value - size.height / 2, ...size};
+    if (type === WAREHOUSE_TYPE) {
+        drawWarehouse(ctx, placement, {preview: true});
+    } else if (type === RECTANGULAR_WALL_TYPE) {
+        drawWall(ctx, placement, {preview: true});
+    } else if (OBSTACLE_COMPONENT_TYPES.has(type)) {
+        const points = type === TRIANGULAR_OBSTACLE_TYPE ? triangleScreenPoints(placement) : undefined;
+        drawObstacle(ctx, bounds, {preview: true, points, circular: type === CIRCULAR_OBSTACLE_TYPE});
     } else {
         ctx.save();
         const station = type === "node" ? getStationType(props.activeControl) : null;
@@ -1251,7 +1381,7 @@ const getCanvasMousePosition = (e) => {
 const snapToStep = (value) =>
     Number((Math.round(value / SNAP_STEP) * SNAP_STEP).toFixed(10));
 
-const snapCanvasPoint = (point) => ({x: snapToStep(point.x), y: snapToStep(point.y)});
+const snapCanvasPoint = point => ({x: snapToStep(point.x), y: snapToStep(point.y)});
 
 // 对齐按屏幕距离判断，避免缩放后吸附范围过大或难以触发。
 const alignToComponents = (raw, fallback, excludedIds, event, lockedAxis = null, moving = []) => {
@@ -1331,8 +1461,11 @@ const alignToComponents = (raw, fallback, excludedIds, event, lockedAxis = null,
 
 // 预览和落点使用同一套计算，吸附后的中心位置就是实际放置位置。
 const getPlacementAnchor = (position, event) => {
-
     const type = props.activeControl?.type;
+    if (duplicatePlacementMessage.value) {
+        alignmentGuides.value = [];
+        return null;
+    }
     if (type === 'node' && getStationType(props.activeControl).value === 'junction') {
         return alignToComponents({...position, width: 0, height: 0, stationCenter: position}, snapCanvasPoint(position), new Set(), event);
     }
@@ -1347,8 +1480,7 @@ const getPlacementAnchor = (position, event) => {
     const fit = ({x, y}) => {
         const bounds = {...size, x, y};
         const footprint = type === "node" ? bounds : getCollisionFootprint({...bounds, type});
-        return obstacles.some(obstacle => footprintsOverlap(footprint, obstacle))
-            ? null : bounds;
+        return obstacles.some(obstacle => footprintsOverlap(footprint, obstacle)) ? null : bounds;
     };
     // 吸附位置被占用时，仍允许在未吸附的空闲格点放置。
     const placement = fit(aligned) ?? (aligned.x !== fallback.x || aligned.y !== fallback.y ? fit(fallback) : null);
@@ -1471,6 +1603,12 @@ const hitTestComponent = (x, y) => {
             y >= bounds.y &&
             y <= bounds.y + bounds.height
         ) {
+            if (component.type === WAREHOUSE_TYPE && !getWarehouseLayout(component).racks.some(rack =>
+                x >= bounds.x + rack.x && x <= bounds.x + rack.x + rack.width &&
+                y >= bounds.y + rack.y && y <= bounds.y + rack.y + rack.height)) continue;
+            if (component.type === RECTANGULAR_WALL_TYPE && !getWallGeometry(component).parts.some(part =>
+                x >= part.x && x <= part.x + part.width && y >= part.y && y <= part.y + part.height)) continue;
+            if (component.type === TRIANGULAR_OBSTACLE_TYPE && !insideOutline({x, y}, getTriangleVertices(component))) continue;
             if (component.shape && component.shape.kind !== 'circle' && !insideOutline({x, y}, getShapeOutline(component))) continue;
             if (component.type === CIRCULAR_OBSTACLE_TYPE || component.shape?.kind === 'circle') {
                 const radius = bounds.width / 2;
@@ -1684,6 +1822,10 @@ const createAGVPath = (end) => {
         segments: agvPathPoints.value.map(() => ({type: "line", radius: 0})),
     };
 
+    if (hasWallRouteCollision(props.placedComponents, [agvPath])) {
+        emit("add-log", "AGV 路径不能穿过实体墙，请从出口通过。");
+        return;
+    }
     // 通知父组件新增控件
     emit("component-placed", agvPath);
 
@@ -1848,6 +1990,21 @@ const hitTestObstacleBorder = (point) => {
             }
             continue;
         }
+        if (item.type === TRIANGULAR_OBSTACLE_TYPE) {
+            const points = getTriangleVertices(item);
+            const distances = points.map(vertex => Math.hypot(vertex.x - point.x, vertex.y - point.y));
+            const nearest = Math.min(...distances);
+            if (nearest <= toMeters(7)) {
+                const index = distances.indexOf(nearest);
+                return {id: item.id, axis: 'vertex', index, vertex: points[index]};
+            }
+            if (points.some((start, index) => {
+                const end = points[(index + 1) % points.length];
+                const length = Math.hypot(end.x - start.x, end.y - start.y);
+                return distanceToPathSegment({type: 'line', start, end, length}, point.x, point.y) <= toMeters(2);
+            })) return {id: item.id};
+            continue;
+        }
         if (item.type !== RECTANGULAR_OBSTACLE_TYPE || item.shape || item.lockedEdges?.length) continue;
         const {x, y, width, height} = getComponentFootprint(item);
         const right = x + width, top = y + height;
@@ -1999,6 +2156,10 @@ const placeConnectionPoint = (position) => {
         waypoints,
     };
 
+    if (hasWallRouteCollision(props.placedComponents, [line])) {
+        emit("add-log", "传送带不能穿过实体墙，请从出口通过。");
+        return;
+    }
     emit("component-placed", line);
     emit("add-log", '新建对象，类型：connectionLine，编号：' + getComponentLabel(line) + '，连接：' + line.fromName + ' → ' + line.toName);
     clearConnectionDraft();
@@ -2072,7 +2233,6 @@ const handleMouseDown = async (e) => {
         // 点击空白处或其他控件：添加拐点
         // 对齐到小网格线交点
         const point = snapCanvasPoint(pos);
-        if (!point) return;
 
         // 添加拐点到路径（世界坐标，米）
         agvPathPoints.value.push(point);
@@ -2183,6 +2343,10 @@ const handleMouseDown = async (e) => {
 
     const control = props.activeControl;
     const {type} = control;
+    if (duplicatePlacementMessage.value) {
+        emit("add-log", duplicatePlacementMessage.value);
+        return;
+    }
 
     // 使用点击时的世界坐标，平移或恢复全局视图后无需先移动鼠标。
     const position = getCanvasMousePosition(e);
@@ -2245,9 +2409,13 @@ const handleMouseDown = async (e) => {
 
     const finalX = componentX;
     const finalY = componentY;
-    if (!OBSTACLE_COMPONENT_TYPES.has(type)) {
+    if (!OBSTACLE_COMPONENT_TYPES.has(type) && type !== WAREHOUSE_TYPE) {
         await preloadImage(control.icon);
         if (props.activeControl !== control) return;
+        if (duplicatePlacementMessage.value) {
+            emit("add-log", duplicatePlacementMessage.value);
+            return;
+        }
     }
     const bounds = getCollisionFootprint({...defaultSize, type, x: finalX, y: finalY});
     if (props.placedComponents.some(item => {
@@ -2274,7 +2442,13 @@ const handleMouseDown = async (e) => {
         width: defaultSize.width,
         height: defaultSize.height,
         shadowColor: DEFAULT_COMPONENT_SHADOW_COLORS[type],
+        ...(type === TRIANGULAR_OBSTACLE_TYPE && {triangleVertices: getLocalTriangleVertices({})}),
+        ...(type === WAREHOUSE_TYPE && {warehouseSettings: getWarehouseSettings()}),
     };
+    if (type === RECTANGULAR_WALL_TYPE && hasWallRouteCollision(props.placedComponents, [component])) {
+        emit("add-log", "无法放置：墙体会挡住已有的传送带或 AGV 路径。");
+        return;
+    }
     emit("component-placed", component);
 
     // 输出日志：新建对象，类型：<type>，编号：<name><序号>
@@ -2305,15 +2479,29 @@ const handleMouseMove = (e) => {
         return;
     }
     const pos = getCanvasMousePosition(e);
-    portHint.value = e.buttons ? null : nearestPortMarker(pos, m => m.agv.length === 2 || m.conveyor.length === 2);
+    portHint.value = e.buttons ? null : nearestPortMarker(pos, m => m.component.type === WAREHOUSE_TYPE ||
+        m.agv.length === 2 || m.conveyor.length === 2);
+    if (!e.buttons && !portHint.value && !agvPathMode.value && !connectionLineMode.value) {
+        for (const component of props.placedComponents) {
+            if (component.type !== WAREHOUSE_TYPE) continue;
+            const cell = getWarehouseCellAt(component, pos);
+            if (cell) {
+                portHint.value = {point: pos, cell};
+                break;
+            }
+        }
+    }
     if (selectionBox.value) {
         updateSelectionBox(pos);
         return;
     }
 
     if (obstacleResize.value) {
-        const {id, axis, direction, edge, grab, center, radius, grabRadius} = obstacleResize.value;
-        if (axis === 'radius') {
+        const {id, axis, direction, edge, grab, center, radius, grabRadius, index, vertex} = obstacleResize.value;
+        if (axis === 'vertex') {
+            const point = {x: vertex.x + snapToStep(pos.x - grab.x), y: vertex.y + snapToStep(pos.y - grab.y)};
+            emit('update-component-position', {id, triangleVertex: {index, point}});
+        } else if (axis === 'radius') {
             const delta = Math.hypot(pos.x - center.x, pos.y - center.y) - grabRadius;
             emit('resize-obstacle-edge', {id, axis, radius: radius + snapToStep(delta)});
         } else {
@@ -2347,8 +2535,8 @@ const handleMouseMove = (e) => {
             }
         }
 
+        if (corner.x === newX && corner.y === newY) return;
         const point = {x: newX, y: newY};
-        if (corner.x === point.x && corner.y === point.y) return;
         if (path.type === 'connectionLine') {
             emit('update-component-position', {id: path.id, connectionCorner: {index, point}});
         } else {
@@ -2439,9 +2627,9 @@ const handleMouseMove = (e) => {
         });
         const from = {x: draggedComponent.x - dragOriginX.value, y: draggedComponent.y - dragOriginY.value};
         const moving = dragOrigins.map(({bounds}) => ({...bounds, x: bounds.x + from.x, y: bounds.y + from.y}));
-        let traveled = resolveComponentDrag(moving, obstacles, {x: offset.x - from.x, y: offset.y - from.y}, {lockedAxis});
-        if (alignmentGuides.value.length && Math.hypot(
-            traveled.x - (offset.x - from.x), traveled.y - (offset.y - from.y)) > 1e-8) {
+        const desired = {x: offset.x - from.x, y: offset.y - from.y};
+        let traveled = resolveComponentDrag(moving, obstacles, desired, {lockedAxis});
+        if (alignmentGuides.value.length && Math.hypot(traveled.x - desired.x, traveled.y - desired.y) > 1e-8) {
             // 吸附目标被阻挡时，退回鼠标的网格位移，避免吸附持续把控件压向障碍物。
             traveled = resolveComponentDrag(moving, obstacles,
                 {x: requested.x - from.x, y: requested.y - from.y}, {lockedAxis});

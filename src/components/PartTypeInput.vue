@@ -4,12 +4,12 @@
                aria-autocomplete="list" :aria-expanded="opened" :aria-controls="listId"
                :aria-activedescendant="opened && active >= 0 ? `${listId}-${active}` : undefined"
                @input="update" @focus="show" @click="show" @blur="close" @keydown="onKeydown"/>
-        <span v-if="options.length" class="arrow" aria-hidden="true" @mousedown.prevent @click="toggle">
+        <span v-if="options.length" class="arrow" aria-hidden="true" @mousedown.prevent @click.prevent="toggle">
             <svg viewBox="0 0 16 16"><path d="m4 6 4 4 4-4"/></svg>
         </span>
         <ul v-if="opened" :id="listId" ref="list" class="part-type-options" role="listbox" :aria-label="label + '候选项'" :style="position" @mousedown.prevent>
             <li v-for="(option, index) in filtered" :id="`${listId}-${index}`" :key="valueOfOption(option)" role="option"
-                :aria-selected="index === active" :class="{active: index === active}" @mouseenter="active = index" @click="choose(option)">
+                :aria-selected="index === active" :class="{active: index === active}" @mouseenter="active = index" @click.prevent="choose(option)">
                     <span v-if="option.sourceLabel" :style="{color: option.fillColor || '#3b82f6'}">{{ option.partIcon || '■' }}</span>
                     {{ valueOfOption(option) }}
                     <small v-if="option.sourceLabel">{{ [option.name, option.sourceLabel, option.warning].filter(Boolean).join(' · ') }}</small>

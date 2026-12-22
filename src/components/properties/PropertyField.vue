@@ -13,7 +13,7 @@
     </template>
     <template v-else>
         <label class="field-label" :for="uid">{{ field.label }}</label>
-        <select v-if="field.editor === 'select'" :id="uid" :value="value" @change="update($event.target.value)">
+        <select v-if="field.editor === 'select'" :id="uid" :value="value" @change="changeSelect">
             <option v-for="option in field.options" :key="option.value" :value="option.value">{{ option.label }}</option>
         </select>
         <div v-else-if="field.editor === 'color'" class="field-color">
@@ -50,6 +50,12 @@ function round(number) {
 
 function update(next) {
     if (next !== value.value) emit('change', {[props.field.key]: next});
+}
+
+function changeSelect(event) {
+    const select = event.target;
+    update(select.value);
+    nextTick(() => { select.value = value.value; });
 }
 
 function changeNumber(event, typing = false) {

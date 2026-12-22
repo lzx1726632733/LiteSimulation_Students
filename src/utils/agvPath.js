@@ -1,5 +1,7 @@
 // 路径仅表示中心线，没有物理宽度。保留零宽度接口以兼容旧模型。
 export const DEFAULT_PATH_WIDTH = 0;
+export const AGV_PATH_STROKE_WIDTH = 2;
+export const AGV_PATH_COLOR = '#059669';
 export const AGV_PATH_DIRECTIONS = ['forward', 'reverse', 'bidirectional'];
 export const getAgvPathDirection = path => AGV_PATH_DIRECTIONS.includes(path?.travelDirection)
     ? path.travelDirection : 'forward';

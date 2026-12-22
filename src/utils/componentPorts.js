@@ -1,6 +1,7 @@
 import {RESIZABLE_COMPONENT_TYPES, RESIZABLE_COMPONENT_TYPES_WITHOUT_PORTS} from './componentAppearance.js';
-import {getComponentBounds, getComponentCenter, getComponentFootprint, getComponentRotationDegrees} from './stations.js';
+import {getComponentBounds, getComponentCenter, getComponentRotationDegrees, getStationType} from './stations.js';
 import {insideOutline, nearestBoundary, shapePoints} from './shapeGeometry.js';
+import {getWarehouseTrackPoints, WAREHOUSE_NODES, WAREHOUSE_TYPE} from './warehouse.js';
 
 export const COMPONENT_PORT_COLORS = {load: '#16a34a', unload: '#dc2626'};
 const PORT_GROUP_FIELDS = {conveyor: 'conveyorPortsEnabled', agv: 'agvPortsEnabled'};
@@ -10,9 +11,11 @@ const PORTS = [
     {key: 'agvLoadPoint', group: 'agv', label: '上料点', color: COMPONENT_PORT_COLORS.load, side: -1, excludedType: 'systemInput'},
     {key: 'agvUnloadPoint', group: 'agv', label: '下料点', color: COMPONENT_PORT_COLORS.unload, side: 1, excludedType: 'systemOutput'},
 ];
+const WAREHOUSE_PORTS = WAREHOUSE_NODES.map(node => ({...node, group: 'agv', color: getStationType().color}));
 
 export function getComponentPorts(component) {
     const type = component?.type;
+    if (type === WAREHOUSE_TYPE) return WAREHOUSE_PORTS;
     if (!RESIZABLE_COMPONENT_TYPES.has(type) || RESIZABLE_COMPONENT_TYPES_WITHOUT_PORTS.has(type)) return [];
     return PORTS.filter(port => port.excludedType !== type);
 }
@@ -21,6 +24,7 @@ export function areComponentPortsEnabled(component, key) {
     const ports = getComponentPorts(component);
     const port = ports.find(port => port.key === key);
     if (port) {
+        if (component.type === WAREHOUSE_TYPE) return true;
         const enabled = component[`${key}Enabled`];
         // 旧模型只有分组开关；未单独设置的料点继承旧状态。
         return typeof enabled === 'boolean' ? enabled : component[PORT_GROUP_FIELDS[port.group]] === true;
@@ -30,7 +34,7 @@ export function areComponentPortsEnabled(component, key) {
 }
 
 export function setComponentPortsEnabled(component, key, enabled) {
-    if (typeof enabled !== 'boolean') return;
+    if (typeof enabled !== 'boolean' || component.type === WAREHOUSE_TYPE) return;
     const ports = getComponentPorts(component);
     if (ports.some(port => port.key === key)) {
         component[`${key}Enabled`] = enabled;
@@ -76,6 +80,7 @@ function localOffset(component, {key, side, group}, bounds) {
 }
 
 export function getLocalComponentPorts(component) {
+    if (component.type === WAREHOUSE_TYPE) return {};
     const bounds = getComponentBounds(component);
     return Object.fromEntries(getComponentPorts(component).map(port => [
         port.key, localOffset(component, port, bounds),
@@ -85,6 +90,11 @@ export function getLocalComponentPorts(component) {
 export function getComponentPortOffset(component, key) {
     const port = getComponentPorts(component).find(entry => entry.key === key);
     if (!port) return null;
+    if (component.type === WAREHOUSE_TYPE) {
+        const point = getWarehouseTrackPoints(component)[WAREHOUSE_PORTS.indexOf(port)];
+        const center = getComponentCenter(component);
+        return {x: point.x - center.x, y: point.y - center.y};
+    }
     return rotateOffsetDegrees(localOffset(component, port, getComponentBounds(component)), getComponentRotationDegrees(component));
 }
 
@@ -115,12 +125,16 @@ export function resolveAgvPortKey(component, key, previous) {
 export function getAgvEndpointPosition(component, portKey) {
     if (!portKey) return component?.type === 'node' ? getComponentCenter(component) : null;
     if (portKey === 'agv') return getComponentPortPosition(component, 'agvLoadPoint');
-    if (portKey !== 'agvLoadPoint' && portKey !== 'agvUnloadPoint') return null;
-    return getComponentPortPosition(component, portKey);
+    if (getComponentPorts(component).some(port => port.group === 'agv' && port.key === portKey)) {
+        return getComponentPortPosition(component, portKey);
+    }
+    return null;
 }
 
 export function formatAgvEndpointLabel(componentLabel, portKey) {
     if (portKey === 'agv') return `${componentLabel} 路 AGV上下料共用点`;
+    const warehouseNode = WAREHOUSE_NODES.find(node => node.key === portKey);
+    if (warehouseNode) return `${componentLabel} · ${warehouseNode.label}`;
     const port = PORTS.find(entry => entry.group === 'agv' && entry.key === portKey);
     return port ? `${componentLabel} · AGV${port.label}` : componentLabel;
 }
@@ -137,7 +151,8 @@ export function isValidComponentPortOffset(component, point) {
 }
 
 export function setComponentPortOffset(component, key, point) {
-    if (!getComponentPorts(component).some(port => port.key === key) || !isValidComponentPortOffset(component, point)) return;
+    if (component.type === WAREHOUSE_TYPE || !getComponentPorts(component).some(port => port.key === key) ||
+        !isValidComponentPortOffset(component, point)) return;
     component[key] = rotateOffsetDegrees(point, -getComponentRotationDegrees(component));
 }
 

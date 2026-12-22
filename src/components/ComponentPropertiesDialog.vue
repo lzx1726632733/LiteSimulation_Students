@@ -1,6 +1,7 @@
 <template>
     <Dialog dialog-type="component-properties" :title="getComponentLabel(item) + (isDirty ? ' *' : '')" :icon="item.icon"
-                    :default-width="680" :default-height="620" @close="requestClose()" @keydown="blurFieldOnEscape">
+                    :default-width="definition.dialogSize?.width ?? 680" :default-height="definition.dialogSize?.height ?? 620"
+                    @close="requestClose()" @keydown="blurFieldOnEscape">
         <div class="component-properties-tabs" role="tablist" aria-label="组件属性">
             <button v-for="(tab, index) in tabs" :key="tab.id" :id="`${tabGroup}-${tab.id}-tab`"
                     class="component-properties-tab" type="button" role="tab"
@@ -12,7 +13,8 @@
              role="tabpanel" :aria-labelledby="`${tabGroup}-${activeTab}-tab`" tabindex="0">
             <div class="process-properties">
                 <PropertyRenderer v-for="group in tabs" :key="group.id" v-show="group.id === activeTab"
-                    class="component-properties-form" :item="item" :components="placedComponents" :group="group"
+                    :class="{'component-properties-form': !definition.dialogSize}"
+                    :item="item" :components="placedComponents" :group="group"
                     @change="emit('edit-basic', {id: item.id, ...$event})" @open-dialog="emit('open-dialog', $event)"
                     @pending-editor="localPendingEditor = $event" @sketch-change="pendingSketch = $event ? group.id : null"/>
             </div>
@@ -45,7 +47,8 @@ const props = defineProps({
     applyDraft: {type: Function, required: true},
 });
 const emit = defineEmits(['close', 'edit-basic', 'open-dialog']);
-const tabs = computed(() => getPropertyDefinition(props.item.type).groups);
+const definition = computed(() => getPropertyDefinition(props.item.type));
+const tabs = computed(() => definition.value.groups);
 const tabGroup = useId();
 const activeTab = ref(tabs.value[0].id);
 const saveError = ref('');

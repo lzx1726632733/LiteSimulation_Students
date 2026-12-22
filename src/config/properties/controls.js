@@ -2,6 +2,10 @@ import {basicInformation, coordinates, dimensions, rotation, shapeField} from '.
 import {getDefaultShadowColor, getCircleRadius, MIN_CIRCLE_RADIUS} from '../../utils/componentAppearance.js';
 import {getComponentLabel} from '../../utils/componentLabel.js';
 import {DEFAULT_WORKPIECE_SPEED, getConveyorWidth, getEditableRouteGeometry} from '../../utils/connectionLine.js';
+import {getWallSettings, RECTANGULAR_WALL_TYPE, WALL_THICKNESS_MODES} from '../../utils/rectangularWall.js';
+import {TRIANGULAR_OBSTACLE_TYPE} from '../../utils/triangleObstacle.js';
+import {getComponentFootprint} from '../../utils/stations.js';
+import {WAREHOUSE_TYPE} from '../../utils/warehouse.js';
 
 function control(type, name, fields, extra = [], color = true) {
     const info = basicInformation(name, item => getDefaultShadowColor(item.type));
@@ -54,13 +58,31 @@ export const controls = [
             min: 0, precision: null, read: item => item.workpieceSpeed ?? DEFAULT_WORKPIECE_SPEED},
         route,
     ], [...endpoints, ...conveyorCenter]),
-    ...[['createScript', '创建脚本'], ['rectangularObstacle', '矩形障碍物']].map(([type, name]) =>
-        control(type, name, [...dimensions, shapeField, {key: 'rotationDelta', label: '方向调整', editor: 'turn'}, coordinates])),
+    control('createScript', '创建脚本', [...dimensions, shapeField, {key: 'rotationDelta', label: '方向调整', editor: 'turn'}, coordinates]),
+    control('processSheet', '工序表', [...dimensions, coordinates]),
+    control('rectangularObstacle', '矩形障碍物', [
+        ...dimensions.map(field => ({...field, read: item => getComponentFootprint(item)[field.key]})),
+        {key: 'rotationDelta', label: '方向调整', editor: 'turn'}, coordinates,
+    ]),
+    control(TRIANGULAR_OBSTACLE_TYPE, '三角形障碍物', [{key: 'triangle', editor: 'obstacle-settings'}, coordinates]),
     control('circularObstacle', '圆形障碍物', [
         {key: 'circleRadius', label: '半径', editor: 'number', unit: 'm',
             min: MIN_CIRCLE_RADIUS, precision: null, step: 'any', read: getCircleRadius},
         coordinates,
     ], [], false),
-    ...[['warehouse', '立体仓库'], ['capacityConfiguration', '容量配置'], ['feedingControl', '投料控制']]
+    control(RECTANGULAR_WALL_TYPE, '矩形墙', [
+        ...[['width', '长度'], ['height', '宽度'], ['wallThickness', '墙体厚度']].map(([key, label]) => ({
+            key, label, editor: 'number', min: Number.MIN_VALUE, step: 'any', precision: null, unit: 'm',
+            read: item => getWallSettings(item)[key],
+        })),
+        {key: 'wallThicknessMode', label: '厚度方向', editor: 'select', options: WALL_THICKNESS_MODES,
+            read: item => getWallSettings(item).wallThicknessMode},
+        {key: 'wallExits', editor: 'obstacle-settings'}, coordinates,
+    ], [], false),
+    {
+        ...control(WAREHOUSE_TYPE, '立体仓库', [{key: 'rackSettings', editor: 'warehouse'}], [coordinates], false),
+        dialogSize: {width: 560, height: 680},
+    },
+    ...[['capacityConfiguration', '容量配置'], ['feedingControl', '投料控制']]
         .map(([type, name]) => control(type, name, [...dimensions, shapeField, coordinates], [], false)),
 ];

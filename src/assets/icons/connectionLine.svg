@@ -2,8 +2,8 @@
     <defs>
         <path id="roller" d="M0 201h64v56h-6v16h6v478h-6v16h6v56H0v-56h6v-16H0V273h6v-16H0z"/>
     </defs>
-    <g fill="#15803d">
-        <path d="M0 172h1024v29H0zM0 823h1024v29H0z"/>
+    <g fill="#15803d" transform="translate(102.4 0) scale(0.8 1)">
+        <path d="M0 172h1024v75H0zM0 777h1024v75H0z"/>
         <use href="#roller" x="96"/>
         <use href="#roller" x="352"/>
         <use href="#roller" x="608"/>

@@ -1,6 +1,9 @@
 
 import {CIRCULAR_OBSTACLE_TYPE, getCircleRadius} from './componentAppearance.js';
 import {shapePoints, pointBounds} from './shapeGeometry.js';
+import {getTriangleVertices, TRIANGULAR_OBSTACLE_TYPE} from './triangleObstacle.js';
+import {getWallOuterBounds, getWallSettings, RECTANGULAR_WALL_TYPE} from './rectangularWall.js';
+import {getWarehouseBounds, WAREHOUSE_TYPE} from './warehouse.js';
 
 // 站点的 x/y 始终表示中心，尺寸以米保存。
 export const STATION_TYPES = [
@@ -28,6 +31,12 @@ export const getNextStationIndex = (components, stationType, excludedId) => {
 
 // 同时兼容原来没有尺寸的站点。
 export const getComponentBounds = (component) => {
+  if (component.type === WAREHOUSE_TYPE) return getWarehouseBounds(component);
+  if (component.type === RECTANGULAR_WALL_TYPE) {
+    const {width, height} = getWallSettings(component);
+    return {x: component.x, y: component.y, width, height};
+  }
+  if (component.type === TRIANGULAR_OBSTACLE_TYPE) return pointBounds(getTriangleVertices(component));
   if (component.type === CIRCULAR_OBSTACLE_TYPE) {
     const diameter = 2 * getCircleRadius(component);
     return {x: component.x, y: component.y, width: diameter, height: diameter};
@@ -79,11 +88,13 @@ export const getShapeOutline = component => {
 };
 
 export const getComponentFootprint = (component) => {
+  if (component.type === RECTANGULAR_WALL_TYPE) return getWallOuterBounds(component);
+  if (component.type === WAREHOUSE_TYPE) return getWarehouseBounds(component);
   if (component.type === 'node' && getStationType(component).value === 'junction') {
     return {x: component.x, y: component.y, width: 0, height: 0};
   }
   const bounds = getComponentBounds(component);
-  if (component.type === CIRCULAR_OBSTACLE_TYPE || component.shape?.kind === 'circle') return bounds;
+  if (component.type === TRIANGULAR_OBSTACLE_TYPE || component.type === CIRCULAR_OBSTACLE_TYPE || component.shape?.kind === 'circle') return bounds;
   if (component.shape) return pointBounds(getShapeOutline(component));
   if (ROTATABLE_PRODUCTION_TYPES.has(component.type)) {
     const angle = getComponentRotationDegrees(component) * Math.PI / 180;

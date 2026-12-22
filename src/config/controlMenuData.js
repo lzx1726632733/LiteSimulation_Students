@@ -8,6 +8,11 @@ export const tabList = [
     {id: "obstacle", name: "障碍物", icon: "/src/assets/icons/obstacle.svg"},
 ];
 
+export const singleInstanceMessages = new Map([
+    ['AGVconfiguration', '无法放置：画布中只能有一个 AGV 配置组件。'],
+    ['processSheet', '无法放置：画布中只能有一个工序表。'],
+]);
+
 export const menuControls = {
     commonControl: [
         {id: 1, name: "选择", icon: "/src/assets/icons/select.svg", type: "select"},
@@ -18,9 +23,11 @@ export const menuControls = {
         {id: 6, name: "装配站", icon: "/src/assets/icons/assemblyWorkstation.svg", type: "assemblyWorkstation"},
         {id: 7, name: "拆卸站", icon: "/src/assets/icons/disassemblyWorkstation.svg", type: "disassemblyWorkstation"},
         {id: 8, name: "缓冲区", icon: "/src/assets/icons/buffer.svg", type: "buffer"},
-        {id: 9, name: "传送带", icon: "/src/assets/icons/connectionLine.svg", type: "connectionLine"}
+        {id: 9, name: "传送带", icon: "/src/assets/icons/connectionLine.svg", type: "connectionLine"},
+        {id: 10, name: "工件流转", icon: "/src/assets/icons/processSheet.svg", type: "processSheet"}
     ],
     logistics: [
+        {id: 1, name: "AGV配置", icon: "/src/assets/icons/AGVconfiguration.svg", type: "AGVconfiguration"},
         {id: 2, name: "AGV路径", icon: "/src/assets/icons/AGVpath.svg", type: "AGVpath"},
         {id: 3, name: "站点", icon: "/src/assets/icons/node.svg", type: "node"},
         {id: 4, name: "立体仓库", icon: "/src/assets/icons/warehouse.svg", type: "warehouse"},
@@ -37,6 +44,8 @@ export const menuControls = {
     ],
     obstacle: [
         {id: 1, name: "矩形障碍物", icon: "/src/assets/icons/rectangularObstacle.svg", type: "rectangularObstacle"},
+        {id: 2, name: "三角形障碍物", icon: "/src/assets/icons/triangularObstacle.svg", type: "triangularObstacle"},
         {id: 3, name: "圆形障碍物", icon: "/src/assets/icons/circularObstacle.svg", type: "circularObstacle"},
+        {id: 4, name: "矩形墙", icon: "/src/assets/icons/rectangularWall.svg", type: "rectangularWall"},
     ]
 };

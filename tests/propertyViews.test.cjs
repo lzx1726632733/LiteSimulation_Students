@@ -16,6 +16,7 @@ test('all placed controls render the same property groups and editors in both vi
     const {default: dialog} = await server.ssrLoadModule('/src/components/ComponentPropertiesDialog.vue');
     const {getPropertyDefinition} = await server.ssrLoadModule('/src/config/properties/index.js');
     const {menuControls} = await server.ssrLoadModule('/src/config/controlMenuData.js');
+    const {createAgvRow} = await server.ssrLoadModule('/src/utils/agvConfiguration.js');
     global.window = {innerWidth: 1440, innerHeight: 900};
     const editors = html => html.match(/<(input|select|table)\b/g) ?? [];
     const controls = Object.values(menuControls).flat();
@@ -24,10 +25,50 @@ test('all placed controls render the same property groups and editors in both vi
       const {type} = control;
       if (type === 'select') continue;
       const item = {...control, id: 's', x: 1, y: 2, width: 2, height: 3, index: 1, nodes: [{x: 0, y: 0}, {x: 2, y: 3}]};
+      if (type === 'AGVconfiguration') {
+        const {loadTime, unloadTime, emptyAcceleration, loadedAcceleration, ...legacyRow} = createAgvRow();
+        item.agvRows = [legacyRow];
+      }
       const sidebar = await renderToString(h(panel, {selectedItem: item, placedComponents: [item]}));
       const context = {};
       const content = await renderToString(h(dialog, {item, placedComponents: [item], applyDraft: () => ({})}), context);
       const popup = content + Object.values(context.teleports ?? {}).join('');
+      if (menuControls.obstacle.some(tool => tool.type === type)) {
+        assert.doesNotMatch(sidebar + popup, /控件形状/);
+      }
+      if (type === 'AGVconfiguration') {
+        assert.match(sidebar, /编辑 AGV 配置/);
+        for (const label of ['AGV配置清单', 'AGV运行路线', '站点列表', '线段列表']) assert.ok(popup.includes(label));
+        assert.doesNotMatch(popup, /手工新增|新增行/);
+        assert.equal(popup.match(/删除行/g)?.length, 1);
+        assert.match(popup, /增加行<\/button>\s*<button[^>]*>删除行<\/button>.*<table aria-label="AGV配置清单"/s);
+        const {default: fleet} = await server.ssrLoadModule('/src/components/AgvFleetProperties.vue');
+        const emptyFleet = await renderToString(h(fleet, {item: {...item, agvRows: []}, components: []}));
+        assert.match(emptyFleet, /<td[^>]*colspan="14"[^>]*>暂无 AGV 配置<\/td>/);
+        const numericHeaders = [...popup.matchAll(/<span[^>]*>([^<]+)<\/span>\s*<span class="column-unit"[^>]*>([^<]+)<\/span>/g)];
+        assert.deepEqual(numericHeaders.map(([, label, unit]) => label + unit), [
+          'AGV长(mm)', 'AGV宽(mm)', 'AGV空载速度(m/s)', 'AGV负载速度(m/s)', '空载加速度(m/s2)', '负载加速度(m/s2)',
+        ]);
+        for (const label of ['空载加速度', '负载加速度']) {
+          const acceleration = popup.match(new RegExp(`<input[^>]*aria-label="第 1 行 ${label}（m/s2）"[^>]*>`))?.[0];
+          assert.match(acceleration, /min="0"/);
+          assert.match(acceleration, /value="0"/);
+        }
+        const count = popup.match(/<input[^>]*aria-label="第 1 行 AGV数量"[^>]*>/)?.[0];
+        assert.match(count, /type="text"/);
+        assert.match(count, /value="1"/);
+        assert.match(count, /\breadonly\b/);
+        for (const label of ['装载时间', '卸载时间']) {
+          assert.match(popup, new RegExp(`<th[^>]*colspan="2"[^>]*>\\s*${label}\\s*</th>`));
+          const select = popup.match(new RegExp(`<select[^>]*aria-label="第 1 行 ${label}类型"[^>]*>[\\s\\S]*?</select>`))?.[0];
+          assert.match(select, /^<select\b[^>]*value="constant"/);
+          assert.match(select, /value="triangular"[^>]*>三角分布/);
+          const input = popup.match(new RegExp(`<input[^>]*aria-label="第 1 行 ${label}参数"[^>]*>`))?.[0];
+          assert.match(input, /min="0"/);
+          assert.match(input, /value="0"/);
+        }
+        continue;
+      }
       if (type === 'node') {
         for (const html of [sidebar, popup]) {
           assert.ok(html.includes('提升机站点'));
